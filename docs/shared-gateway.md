@@ -182,12 +182,13 @@ access policy. See [device networking](device-network.md) for verification.
 An operator can add an `authorization` object to the shared gateway's private
 `auth.json`. Omit it for standalone OIDC. The token strategy does not use it.
 Keep the existing SSO restriction in place while testing `observe`. This mode
-logs the action and the proposed allow or deny and **does not enforce** a denial.
+logs the action and outcome (allow, deny, missing_identity or unavailable) and **does not enforce** a denial.
 Use `enforce` before opening the identity provider to a wider population.
 
 | Field | Value |
 | --- | --- |
 | `endpoint` | Trusted HTTPS decision URL, without redirects, query or fragment |
+| `dnsServer` | Optional resolver IP for the decision hostname only. Requires a single IPv4 answer. TLS still verifies the hostname. |
 | `mode` | `observe` or `enforce` |
 | `issuer` | Exact issuer used in the authorization service's identity directory |
 | `subjectClaim` | Omit for the same issuer. For different issuers, require an immutable signed custom claim such as `iam_subject` identifying the directory subject |

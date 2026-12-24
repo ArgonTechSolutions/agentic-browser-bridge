@@ -289,7 +289,7 @@ test('policy adapter rejects unsafe configuration and fails closed without cachi
   const authorization={issuer,mode:'enforce',credential:'a'.repeat(43),endpoint:'https://policy.example.org/decide'};
   const config={strategy:'oidc',issuer,authorization};
   assert.equal(policyClient({strategy:'oidc'}),undefined);
-  for (const patch of [{mode:'invalid'},{issuer:'https://other.example.org'},
+  for (const patch of [{mode:'invalid'},{dnsServer:'not-an-ip'},{issuer:'https://other.example.org'},
       {endpoint:'http://policy.example.org'},{credential:''},{subjectClaim:'email'}])
     assert.throws(()=>policyClient({...config,authorization:{...authorization,...patch}}));
   assert.throws(()=>policyClient({...config,strategy:'tokens'}));
@@ -308,4 +308,40 @@ test('policy adapter rejects unsafe configuration and fails closed without cachi
   await check('operate');
   reply=undefined;
   await policyClient({...config,authorization:{...authorization,mode:'observe'}})({sub:'first'})('list');
+});
+
+test('private policy DNS keeps the TLS name and refuses ambiguous answers',async t=>{
+  const {Resolver}=await import('node:dns');
+  const {policyClient}=await import('../apps/gateway/authorization.js');
+  const dir=await mkdtemp(join(tmpdir(),'policy-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const cert=join(dir,'cert.pem'), key=join(dir,'key.pem');
+  await exec('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-subj','/CN=policy.invalid','-addext','subjectAltName=DNS:policy.invalid','-keyout',key,'-out',cert]);
+  const tls=await import('node:tls');
+  const original=tls.getCACertificates();
+  tls.setDefaultCACertificates([...original,await readFile(cert,'utf8')]);
+  t.after(()=>tls.setDefaultCACertificates(original));
+  let requests=0;
+  const server=https.createServer({key:await readFile(key),cert:await readFile(cert)},(req,res)=>{
+    assert.equal(req.socket.servername,'policy.invalid');
+    requests++;
+    res.end(JSON.stringify({allowed:true,reason:'granted',id:'one',revision:'1',expires:Date.now()+3000}));
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  let answers=['127.0.0.1'];
+  t.mock.method(Resolver.prototype,'resolve4',function(host,cb){
+    assert.deepEqual(this.getServers(),['192.0.2.1']);
+    queueMicrotask(()=>cb(null,answers));
+  });
+  const issuer='https://identity.invalid';
+  const check=host=>policyClient({strategy:'oidc',issuer,authorization:{issuer,mode:'enforce',
+    dnsServer:'192.0.2.1',credential:'a'.repeat(43),endpoint:'https://'+host+':'+server.address().port+'/decide'}})({sub:'one'})('list');
+  await check('policy.invalid');
+  await assert.rejects(check('wrong.invalid'),/not authorized/);
+  answers.push('127.0.0.2');
+  await assert.rejects(check('policy.invalid'),/not authorized/);
+  assert.equal(requests,1);
 });
