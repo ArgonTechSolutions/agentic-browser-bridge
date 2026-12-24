@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -114,6 +115,53 @@ func main() {
 		state.Disable()
 		add := func(title, action string) { systray.AddMenuItem(title, "").Click(func() { actions <- action }) }
 		systray.AddSeparator()
+		devices := systray.AddMenuItem("Mis dispositivos", "")
+		var peers []*systray.MenuItem
+		roster := func(rows []peer) {
+			for i, p := range rows {
+				if i == len(peers) {
+					item := devices.AddSubMenuItem("…", "")
+					item.Disable()
+					peers = append(peers, item)
+				}
+				title := "⚫ " + p.Name + " · Desconectado"
+				if p.Online {
+					title = "🟢 " + p.Name + " · Conectado"
+				}
+				if p.Self {
+					title += " (este equipo)"
+				}
+				peers[i].SetTitle(title)
+				peers[i].Show()
+			}
+			for i := len(rows); i < len(peers); i++ {
+				peers[i].Hide()
+			}
+		}
+		var states [extraSlots + 1]*systray.MenuItem
+		for i := 0; i <= extraSlots; i++ {
+			label := "Principal"
+			prefix := ""
+			if i > 0 {
+				label = fmt.Sprintf("Hilo %d", i)
+				prefix = fmt.Sprintf("thread %d ", i)
+			}
+			menu := systray.AddMenuItem(label, "")
+			states[i] = menu.AddSubMenuItem("Disponible", "")
+			states[i].Disable()
+			button := func(title, action string) {
+				menu.AddSubMenuItem(title, "").Click(func() { actions <- prefix + action })
+			}
+			button("Tomar control humano", "lock")
+			button("Devolver control", "share")
+			button("Permitir grabación y envío", "record-yes")
+			button("Rechazar grabación", "record-no")
+			button("Descartar grabación", "discard")
+			if i > 0 {
+				button("Cerrar instancia", "quit")
+			}
+		}
+		systray.AddSeparator()
 		add("Vincular equipo…", "pair")
 		if b := os.Getenv("ABB_DESKTOP_BROWSER"); b == "" || b == "chrome" {
 			add("Configurar Chrome y Sync…", "setup")
@@ -137,9 +185,9 @@ func main() {
 		})
 		add("Desvincular…", "forget")
 		add("Salir", "quit")
-		d := desktop{dir: dir, current: l, update: state.SetTitle, notify: notify, approve: confirm, actions: actions, idle: 5 * time.Minute, released: time.Minute,
+		d := desktop{dir: dir, current: l, roster: roster, view: func(index int, s string) { states[index].SetTitle(s) }, update: func(s string) { state.SetTitle(s); states[0].SetTitle(s) }, notify: notify, approve: confirm, actions: actions, idle: 5 * time.Minute, released: time.Minute,
 			setup: func() *exec.Cmd { return setupChrome(filepath.Join(dir, "chrome-stable")) },
-			command: func() *exec.Cmd {
+			command: func(dir string) *exec.Cmd {
 				profile := "profile"
 				if b := os.Getenv("ABB_DESKTOP_BROWSER"); b == "" || b == "chrome" {
 					profile = "chrome-stable"

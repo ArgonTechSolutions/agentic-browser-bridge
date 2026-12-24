@@ -123,6 +123,12 @@ export class BrowserTools {
     }
   }
 
+  desktopTab(tab) {
+    const page=this.#tabs.get(tab);
+    if (!page || page.isClosed()) throw Error('Refresh browser_tabs and use a live tab.');
+    return page;
+  }
+
   async desktopInventory() {
     const signal = AbortSignal.timeout(3000);
     await this.pages(signal);
@@ -189,7 +195,7 @@ export class BrowserTools {
   async pages(signal) {
     const browser = await waitFor(this.connect(), signal);
     signal.throwIfAborted();
-    const pages = browser.contexts().flatMap(c => c.pages());
+    const pages = this.desktopContext ? this.desktopContext.pages() : browser.contexts().flatMap(c => c.pages());
     if (this.runtime) {
       // Associate by Chrome target, never by title, URL, or tab position.
       // Optional metadata must not stall ordinary tab operations.
@@ -491,6 +497,10 @@ export class BrowserTools {
   async indicate(page, box, signal) {
     // Locator boxes use page pixels. Report only a point in framebuffer pixels,
     // without injecting anything into the site or moving the user's mouse.
+    if (this.desktopPoint) {
+      await waitFor(this.desktopPoint(page,box),signal,800).catch(()=>signal.throwIfAborted());
+      return;
+    }
     if (!this.control.point) return;
     const metrics = await waitFor(page.evaluate(() => ({
       left:screenX, top:screenY, width:outerWidth, height:outerHeight,

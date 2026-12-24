@@ -49,8 +49,8 @@ func TestDesktopHarness(t *testing.T) {
 		}
 		actions <- "quit"
 	}()
-	d := desktop{dir: dir, current: l, actions: actions, idle: 8 * time.Second, released: 500 * time.Millisecond,
-		command: func() *exec.Cmd {
+	d := desktop{dir: dir, current: l, actions: actions, roster: func(peers []peer) { fmt.Println("PEERS", peers) }, view: func(i int, s string) { fmt.Println("THREAD", i, s) }, idle: 8 * time.Second, released: 500 * time.Millisecond,
+		command: func(dir string) *exec.Cmd {
 			cmd := exec.Command("node", "--input-type=module", "-e", `import {serve} from './apps/desktop/worker.mjs';
     await serve(process.env.TEST_PROFILE,{headless:true,chromiumSandbox:false,executablePath:process.env.CHROMIUM_PATH});`)
 			cmd.Env = append(os.Environ(), "TEST_PROFILE="+filepath.Join(dir, "profile"))

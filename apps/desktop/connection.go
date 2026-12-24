@@ -14,9 +14,17 @@ import (
 
 type link struct{ Address, Device, Token string }
 type call struct {
-	ID   string          `json:"id"`
-	Name string          `json:"name"`
-	Args json.RawMessage `json:"args"`
+	Instance string          `json:"instance,omitempty"`
+	Create   bool            `json:"create,omitempty"`
+	Presence []peer          `json:"presence,omitempty"`
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Args     json.RawMessage `json:"args"`
+}
+type peer struct {
+	Name   string
+	Online bool
+	Self   bool
 }
 type response struct {
 	ID     string          `json:"id"`
@@ -75,11 +83,11 @@ func connect(ctx context.Context, l link, events chan<- event) {
 	for ctx.Err() == nil {
 		ws, _, err := dialer.DialContext(ctx, l.Address, nil)
 		if err == nil {
-			s := &session{ws, make(chan response, 1)}
+			s := &session{ws, make(chan response, extraSlots+1)}
 			stop := context.AfterFunc(ctx, func() { ws.Close() })
 			ws.SetReadLimit(512 * 1024)
 			ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			err = ws.WriteJSON(map[string]string{"type": "connect", "device": l.Device, "token": l.Token})
+			err = ws.WriteJSON(map[string]string{"type": "connect", "desktopV2": "yes", "device": l.Device, "token": l.Token})
 			ws.SetReadDeadline(time.Now().Add(12 * time.Second))
 			var welcome struct{ Type string }
 			if err == nil {
@@ -109,6 +117,12 @@ func connect(ctx context.Context, l link, events chan<- event) {
 				for ctx.Err() == nil {
 					var req call
 					err = ws.ReadJSON(&req)
+					if err == nil && req.Name == "presence" {
+						if !emit(event{action: "presence", conn: s, request: req}) {
+							break
+						}
+						continue
+					}
 					if err != nil || req.ID == "" || !strings.HasPrefix(req.Name, "browser_") || !emit(event{action: "call", conn: s, request: req}) {
 						break
 					}

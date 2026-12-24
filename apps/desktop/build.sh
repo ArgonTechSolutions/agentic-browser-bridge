@@ -20,7 +20,7 @@ for dir in "$linux" "$win"; do
   cp "$root"/apps/engine/{browser,control,health}.js "$dir/apps/engine"
   echo '{"type":"module"}' > "$dir/package.json"
   cp ../files.js "$dir/apps"
-  cp worker.mjs files.mjs "$dir/apps/desktop"
+  cp worker.mjs files.mjs assist.mjs record.mjs "$dir/apps/desktop"
   cp -R "$root/node_modules/playwright-core" "$dir/node_modules/"
   cp "$(go env GOROOT)/LICENSE" "$dir/licenses/go.txt"
   for mod in github.com/energye/systray github.com/godbus/dbus/v5 github.com/gorilla/websocket golang.org/x/sys; do
@@ -40,7 +40,7 @@ with open("remove.nsh","w") as f:
   print(('RMDir' if path.is_dir() else 'Delete')+' "$INSTDIR\\'+rel+'"',file=f)
 PY
 makensis -V2 windows.nsi
-mv BrowserBridge-Setup-x64.exe "$out/BrowserBridge-Setup-alpha3-x64.exe"
+mv BrowserBridge-Setup-x64.exe "$out/BrowserBridge-Setup-alpha4-x64.exe"
 cd "$arch"
 mkdir -p usr/bin usr/share/applications usr/share/licenses/browser-bridge
 cp opt/browser-bridge/LICENSE usr/share/licenses/browser-bridge/
@@ -58,7 +58,7 @@ DESKTOP
 cat > .PKGINFO <<INFO
 pkgname = browser-bridge
 pkgbase = browser-bridge
-pkgver = 0.1.0alpha3-1
+pkgver = 0.1.0alpha4-1
 pkgdesc = Browser Bridge desktop device for MCP
 url = https://github.com/ArgonTechSolutions/agentic-browser-bridge
 builddate = $(date +%s)
@@ -74,7 +74,7 @@ depend = libsecret
 optdepend = gnome-keyring: Secret Service if the desktop has no provider
 INFO
 bsdtar --uid 0 --gid 0 --uname root --gname root -c --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256' .PKGINFO opt usr | gzip -n > .MTREE
-bsdtar --uid 0 --gid 0 --uname root --gname root --zstd -cf "$out/browser-bridge-0.1.0alpha3-1-x86_64.pkg.tar.zst" .PKGINFO .MTREE opt usr
+bsdtar --uid 0 --gid 0 --uname root --gname root --zstd -cf "$out/browser-bridge-0.1.0alpha4-1-x86_64.pkg.tar.zst" .PKGINFO .MTREE opt usr
 cd "$out"
 sha256sum BrowserBridge-Setup*x64.exe browser-bridge-*.pkg.tar.zst > SHA256SUMS
 cat SHA256SUMS

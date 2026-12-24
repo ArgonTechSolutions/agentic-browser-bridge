@@ -1,3 +1,5 @@
+import {Recorder} from './record.mjs';
+import {point,showHelp} from './assist.mjs';
 import {Transfers} from './files.mjs';
 // This process and its browser exist only while the desktop workspace is awake.
 import {readFile,writeFile,rename} from 'node:fs/promises';
@@ -12,6 +14,10 @@ export async function serve(profile, options) {
   const control = new Control();
   const tools = new BrowserTools(control);
   const files=new Transfers();
+  const recorder=new Recorder();
+  let help;
+  const label=process.env.ABB_INSTANCE_LABEL || 'Principal';
+  tools.desktopPoint=point;
   let context, ready = false;
   const inventory = join(profile,'abb-tabs.json');
   async function checkpoint() {
@@ -41,6 +47,7 @@ export async function serve(profile, options) {
     context.on('page',page=>files.watch(page));
     for(const page of context.pages())files.watch(page);
     const browser = context.browser();
+    tools.desktopContext=context;
     tools.runtime = {browser, cdp:await browser.newBrowserCDPSession()};
     const saved = await readFile(inventory,'utf8').catch(err => {
       if (err.code === 'ENOENT') return '[]';
@@ -48,7 +55,7 @@ export async function serve(profile, options) {
     });
     tools.restoreDesktopTabs(JSON.parse(saved),context.pages().find(p=>p.url()==='about:blank'));
     ready = true;
-    tools.wake = async () => ({...control.status(), phase:'running'});
+    tools.wake = async () => ({...control.status(), phase:'running',instance:label});
   }
   const failure = message => ({isError:true, content:[{type:'text', text:message}]});
   try {
@@ -56,14 +63,36 @@ export async function serve(profile, options) {
       const {name, args} = JSON.parse(line);
       if (name === 'shutdown') break;
       try {
+        if(name==='local_discard'){await recorder.clear();continue;}
+        if(['local_share','local_lock','local_reset','browser_release','browser_request_human'].includes(name))
+          await recorder.clear();
+        if(name==='local_share'){
+          await help?.close().catch(()=>{});
+          help=undefined;
+          control.share();
+          files.clear();
+          continue;
+        }
+        if(name==='local_lock'){
+          files.clear(true);
+          await control.takeHuman('Control local','tray');
+          continue;
+        }
         if (name==='local_reset') {
           // Local handoff has no reply frame. Never emit one for this message.
           if (args.hidden) await checkpoint().catch(()=>{});
           files.clear(args.hidden);
           continue;
         }
+        if(control.mode==='human' && name!=='browser_status')throw Error('Human lock active.');
         if (name==='browser_files') {
-          send({content:[{type:'text',text:JSON.stringify(await files.run(args,tools))}]});
+          let value;
+          if(args.op==='record_start')value=await recorder.start(tools.desktopTab(args.tab));
+          else if(args.op==='record_stop')value=await recorder.stop();
+          else if(args.op==='record_read')value=recorder.read(args.offset);
+          else if(args.op==='record_clear'){await recorder.clear();value={recording:false};}
+          else value=await files.run(args,tools);
+          send({content:[{type:'text',text:JSON.stringify(value)}]});
           continue;
         }
         if(name==='browser_release')files.clear();
@@ -77,13 +106,25 @@ export async function serve(profile, options) {
           }
         }
         const result = await tools.call(name, args);
+        if(name==='browser_request_human'){
+          const request=control.humanRequest;
+          files.clear(true);
+          await control.takeHuman('Ayuda solicitada','tray');
+          if(request.tab) {
+            try { await tools.desktopTab(request.tab).bringToFront(); } catch {}
+          }
+          help=await showHelp(context.browser(),request,label,tools).catch(()=>undefined);
+          result.content[0].text=JSON.stringify({...control.status(),waitingForHuman:true,
+            message:'Human lock active. Only the local tray can return control.',panel:!!help});
+        }
         if (name === 'browser_status') {
-          result.content[0].text = JSON.stringify({...JSON.parse(result.content[0].text),phase:'running'});
+          result.content[0].text = JSON.stringify({...JSON.parse(result.content[0].text),phase:'running',instance:label,recording:!!recorder.take});
         }
         send(result);
       } catch (err) { send(failure(err.message)); }
     }
   } finally {
+    await recorder.clear();
     try { await checkpoint(); }
     finally { await context?.close().catch(() => {}); }
   }

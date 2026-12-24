@@ -4,7 +4,7 @@ import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {once} from 'node:events';
 import {digest,secret} from "../apps/gateway/auth.js";
-import {mkdir,chmod,mkdtemp,rm,readFile,writeFile,readdir,symlink} from 'node:fs/promises';
+import {cp,mkdir,chmod,mkdtemp,rm,readFile,writeFile,readdir,symlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -37,7 +37,7 @@ for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop p
     if(req.url!=='/favicon.ico')hits.push(req.url);
     res.setHeader('Cache-Control','no-store');
     if(req.url==='/report'){res.setHeader('Content-Disposition','attachment; filename="sample.csv"');res.end(bytes);return;}
-    res.end('<title>Fixture</title><a href="/report">Download</a><input type="file" onchange="document.title=this.files[0].size">');
+    res.end('<title>Fixture</title><button id="toggle" onclick="this.textContent=42">Demo</button><a href="/report">Download</a><input type="file" onchange="document.title=this.files[0].size">');
   });
   let pc,proxy;
   t.after(async()=>{
@@ -92,6 +92,74 @@ for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop p
   const {tab,status}=await call('browser_open',{url:'http://127.0.0.1:'+site.address().port});
   assert.equal(status,200);
   assert.ok(await children());
+  await until(()=>log.includes('PEERS') && log.includes('Desktop true true'));
+  if(shared){
+    const clients=await Promise.all(['one','two'].map(async label=>{
+      const client=new Client({name:label,version:'1'});
+      await client.connect(new StdioClientTransport({command:process.execPath,args:[gateway,'mcp'],env}));
+      t.after(()=>client.close());
+      const run=async(name,args={})=>{
+        const r=await client.callTool({name,arguments:args});
+        assert.ok(!r.isError,r.content[0].text);
+        return JSON.parse(r.content[0].text);
+      };
+      await run('browser_select_device',{device});
+      await run('browser_new_instance');
+      assert.deepEqual(await run('browser_tabs'),[]);
+      await run('browser_open',{url:'http://127.0.0.1:'+site.address().port+'/'+label});
+      return run;
+    }));
+    for(const [i,label] of ['one','two'].entries()){
+      const tabs=await clients[i]('browser_tabs');
+      assert.equal(tabs.length,1);
+      assert(tabs[0].url.endsWith('/'+label));
+    }
+    const childHelp=await clients[0]('browser_request_human',{reason:'Hold A'});
+    assert(childHelp.humanLock);
+    assert.equal((await clients[1]('browser_tabs')).length,1);
+    pc.stdin.write('thread 1 share\nthread 2 share\n');
+    await until(async()=>!(await clients[0]('browser_status')).humanLock);
+    await Promise.all(clients.map(run=>run('browser_release')));
+    assert.equal((await call('browser_tabs')).length,1);
+    const handoff=await call('browser_request_human',{tab,reason:'Local help',steps:[{text:'Check',selector:'#toggle'}]});
+    assert(handoff.humanLock && handoff.panel);
+    assert((await call('browser_status')).humanLock);
+    for(const name of ['browser_tabs','browser_downloads','browser_release'])
+      assert((await agent.callTool({name,arguments:{}})).isError);
+    assert(!log.includes('Un agente solicita ayuda'));
+    pc.stdin.write('share\n');
+    await until(async()=>!(await call('browser_status')).humanLock);
+    assert.equal((await call('browser_tabs')).length,1);
+    const rejected=agent.callTool({name:'browser_record_start',arguments:{tab}});
+    await until(()=>log.includes('Grabar pestaña'));
+    pc.stdin.write('record-no\n');
+    assert((await rejected).isError);
+    log=log.replaceAll('Grabar pestaña','previous');
+    const start=call('browser_record_start',{tab});
+    await until(()=>log.includes('Grabar pestaña'));
+    pc.stdin.write('record-yes\n');
+    assert((await start).recording);
+    await sleep(550);
+    await call('browser_click',{tab,selector:'#toggle'});
+    await sleep(950);
+    const take=await call('browser_record_stop');
+    assert(take.frames>1 && take.events>0);
+    const evidence=JSON.parse(await readFile(take.manifest,'utf8'));
+    assert(evidence.events.some(e=>e.type==='click'));
+    assert(evidence.frames.every(frame=>frame.metadata.timestamp===frame.epochSeconds));
+    assert.equal(evidence.viewport.height%2,0);
+    log=log.replaceAll('Grabar pestaña','previous');
+    const discarded=call('browser_record_start',{tab});
+    await until(()=>log.includes('Grabar pestaña'));
+    pc.stdin.write('record-yes\n');
+    assert((await discarded).recording);
+    pc.stdin.write('lock\n');
+    await until(async()=>(await call('browser_status')).humanLock);
+    pc.stdin.write('share\n');
+    await until(async()=>!(await call('browser_status')).humanLock);
+    assert((await agent.callTool({name:'browser_record_stop',arguments:{}})).isError);
+    if(process.env.ABB_TEST_TAKE)await cp(join(take.manifest,'..'),process.env.ABB_TEST_TAKE,{recursive:true});
+  }
   await call('browser_click',{tab,selector:'a'});
   const download=await until(async()=>(await call('browser_downloads')).find(f=>f.ready));
   const saved=await call('browser_download',{id:download.id});

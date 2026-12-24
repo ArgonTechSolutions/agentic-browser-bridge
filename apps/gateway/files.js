@@ -1,3 +1,4 @@
+import {receiveTake} from './record.js';
 import {constants} from 'node:fs';
 import {open,rm,readdir,lstat,mkdir,rename} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -7,6 +8,9 @@ import {request,shared} from './local.js';
 import {chunkSize,limit,size,safeName,decode} from '../files.js';
 
 export const fileTools=[
+  ['browser_record_start','Request local tray approval to record one live tab for Capture. No audio. Keep the same document and viewport. Limit 2 minutes and 32 MiB.',{tab:'integer'}],
+  ['browser_record_stop','Finish recording before release. Return a private manifest for Cirro encode-capture. Do not publish without approval.',{}],
+  ['browser_record_cancel','Discard this take.',{}],
   ['browser_downloads','List downloads from the active desktop session. Requests local session consent.',{}],
   ['browser_download','Receive a desktop download by ID into the gateway downloads folder.',{id:'string'}],
   ['browser_uploads','List files explicitly staged in the gateway uploads folder.',{}],
@@ -24,12 +28,15 @@ export async function folder(name) {
   return dir;
 }
 
-export async function transfer(device,name,args,signal) {
+export async function transfer(device,name,args,signal,instance) {
   async function send(op,params={}) {
-    const r=await request('call',{device,name:'browser_files',args:{op,...params}},signal);
+    const r=await request('call',{device,instance,name:'browser_files',args:{op,...params}},signal);
     if(r.isError)throw Error(r.content[0].text);
     return JSON.parse(r.content[0].text);
   }
+  if(name==='browser_record_start')return send('record_start',{tab:args.tab});
+  if(name==='browser_record_stop')return receiveTake(await folder('downloads'),send);
+  if(name==='browser_record_cancel')return send('record_clear');
   if(name==='browser_downloads')return send('list');
   if(name==='browser_download'){
     const {id}=args;

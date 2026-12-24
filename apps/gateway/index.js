@@ -31,6 +31,27 @@ async function serve(override, multi) {
   if (multi && [...devices.values()].some(r => !/^[a-f0-9]{64}$/.test(r.owner)))
     throw Error('Missing device ownership.');
   const online = new Map();
+  // A paired desktop receives names and connectivity only, from its own
+  // registry. Never send credentials, account identifiers or browser data.
+  const rosterChecks=new Map();
+  const requireList=multi && !!load('auth.json').authorization;
+  async function presence(owner) {
+    let permitted=!requireList;
+    const check=rosterChecks.get(owner);
+    if(check){
+      try {await check('list');permitted=true;} catch {
+        if(rosterChecks.get(owner)===check)rosterChecks.delete(owner);
+      }
+    }
+    const peers=[...devices].filter(([,d])=>d.owner===owner);
+    for (const [id] of peers) {
+      const socket=online.get(id);
+      if (!socket?.desktop || socket.readyState!==socket.OPEN) continue;
+      socket.send(JSON.stringify({name:'presence',presence:(permitted?peers:[]).slice(0,100).map(([key,d])=>({
+        name:d.name,online:online.has(key),self:key===id
+      }))}));
+    }
+  }
   const invitations = new Map();
   const belongs = (device,owner) => devices.has(device) && (!multi || devices.get(device).owner === owner);
   const {server:remote,host,port,url,loopback} = network(load('gateway.json',{}),override);
@@ -38,14 +59,16 @@ async function serve(override, multi) {
     verifyClient:({req}) => !req.headers.origin && req.url === '/device'});
   sockets.on('connection', ws => {
     let id, handshakeSeen = false;
+    ws.jobs=new Map();
+    const interrupt=()=>{for(const job of ws.jobs.values())job.finish(Error(uncertain));};
     const deadline = setTimeout(() => ws.terminate(), 10000);
     ws.alive = true;
     ws.on('pong', () => { ws.alive = true; });
     ws.on('error', () => ws.terminate());
     ws.on('close', () => {
       clearTimeout(deadline);
-      if (online.get(id) === ws) online.delete(id);
-      ws.pending?.finish(Error(uncertain));
+      if (online.get(id) === ws) { online.delete(id); presence(devices.get(id)?.owner); }
+      interrupt();
     });
     ws.on('message', async (buf, binary) => {
       try {
@@ -69,6 +92,7 @@ async function serve(override, multi) {
             invitations.delete(key);
             save(registry, [...devices, [device, record]]);
             devices.set(device, record);
+            presence(record.owner);
             return ws.send(JSON.stringify({type:'paired', device, token}), () => ws.close());
           }
           if (msg.type !== 'connect' || typeof msg.token !== 'string' ||
@@ -77,11 +101,15 @@ async function serve(override, multi) {
           id = msg.device;
           clearTimeout(deadline);
           online.set(id, ws);
-          return ws.send(JSON.stringify({type:'ready'}));
+          ws.desktop=msg.desktopV2==='yes';
+          ws.send(JSON.stringify({type:'ready'}));
+          presence(devices.get(id).owner);
+          return;
         }
-        if (online.get(id) !== ws || !ws.pending || msg.id !== ws.pending.id) return;
+        const job=[...ws.jobs.values()].find(j=>j.id===msg.id);
+        if (online.get(id) !== ws || !job) return;
         const result = CallToolResultSchema.parse(msg.result);
-        ws.pending.finish(null, result);
+        job.finish(null, result);
       } catch { ws.terminate(); }
     });
   });
@@ -94,7 +122,7 @@ async function serve(override, multi) {
   }, 15000);
   heartbeat.unref();
 
-  async function handle(path, {name, device, args}, res, owner, check) {
+  async function handle(path, {name, device, args, instance, create}, res, owner, check) {
     switch (path) {
       case '/identity':
         await check?.(name === 'uploads' ? 'upload' : name === 'downloads' ? 'download' : 'login');
@@ -112,14 +140,16 @@ async function serve(override, multi) {
       }
       case '/devices':
         await check?.('list');
-        return [...devices].filter(([id]) => belongs(id,owner)).map(([device, {name}]) => ({device, name, online:online.has(device)}));
+        if(requireList && check){rosterChecks.set(owner,check);void presence(owner);}
+        return [...devices].filter(([id]) => belongs(id,owner)).map(([device, {name}]) => ({device, name, online:online.has(device),...(online.get(device)?.desktop?{instances:true}:{})}));
       case '/revoke': {
         if (!belongs(device,owner)) throw Error('Unknown device.');
         save(registry, [...devices].filter(([id]) => id !== device));
         devices.delete(device);
         const ws = online.get(device);
         online.delete(device);
-        ws?.pending?.finish(Error(uncertain));
+        if(ws)for(const job of ws.jobs.values())job.finish(Error(uncertain));
+        presence(owner);
         ws?.close(4003);
         return {revoked:device};
       }
@@ -128,9 +158,13 @@ async function serve(override, multi) {
         if (name !== 'browser_files') validateArgs(name, args);
         let action = 'operate';
         if (name === 'browser_files') {
-          if (['list','info','read'].includes(args?.op)) action = 'download';
+          if (['list','info','read','record_start','record_stop','record_read','record_clear'].includes(args?.op)) action = 'download';
           else if (['begin','write','attach'].includes(args?.op)) action = 'upload';
           else throw Error('Unknown file operation.');
+        }
+        if(check && name==='browser_files' && args.op.startsWith('record_')){
+          const authorize=check;
+          check=async()=>{await authorize('operate',device);await authorize('download',device);};
         }
         if (check) {
           await check(action,device);
@@ -138,7 +172,10 @@ async function serve(override, multi) {
         }
         const ws = online.get(device);
         if (!ws || ws.readyState !== ws.OPEN) throw Error('Device offline. Check browser_devices.');
-        if (ws.pending) throw Error('Device busy.');
+        if (instance!==undefined && (!ws.desktop || typeof instance!=='string' ||
+            !/^[a-f0-9-]{36}$/.test(instance))) throw Error('Isolated instance unavailable.');
+        if (create && (!instance || name!=='browser_wake')) throw Error('Invalid instance request.');
+        if (ws.jobs.has(instance) || ws.jobs.size>=4) throw Error('Device busy.');
         const result = await new Promise((resolve, reject) => {
           const id = randomUUID();
           const cancel = () => {
@@ -148,21 +185,21 @@ async function serve(override, multi) {
           const timer = setTimeout(cancel, name === 'browser_wake' ? 75000 : 40000);
           async function recheck() {
             try { await check(action,device); }
-            catch { if (ws.pending?.id === id) cancel(); return; }
-            if (ws.pending?.id === id) review = setTimeout(recheck,3000);
+            catch { if (ws.jobs.get(instance)?.id === id) cancel(); return; }
+            if (ws.jobs.get(instance)?.id === id) review = setTimeout(recheck,3000);
           }
           let review = check && setTimeout(recheck,3000);
           function finish(error, result) {
             clearTimeout(review);
             clearTimeout(timer);
             res.off('close', cancel);
-            ws.pending = undefined;
+            ws.jobs.delete(instance);
             if (error) reject(error);
             else resolve(result);
           }
-          ws.pending = {id, finish};
+          ws.jobs.set(instance,{id,finish});
           res.once('close', cancel);
-          ws.send(JSON.stringify({id, name, args}), error => { if (error) ws.terminate(); });
+          ws.send(JSON.stringify({id, name, args, instance, create}), error => { if (error) ws.terminate(); });
         });
         if (check) {
           try { await check(action,device); }

@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {choose,inventory} from './devices.js';
 import {fileTools,transfer} from './files.js';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
@@ -9,13 +10,15 @@ import {request,shared,credentials} from './local.js';
 if (shared) credentials();
 
 const browserTools = definitions.map(([name, description, fields, optional]) => ({
-  name, description,
+  name, description:name==='browser_request_human'
+    ? 'Ask for local help. On desktop v2 this locks the instance and discards recording. Wait for browser_status to show local handback. Never include secrets.'
+    : description,
   inputSchema: {type: 'object', properties: {...Object.fromEntries(Object.entries(fields).map(([key, type]) => [key, {type}])), ...optional}, required: Object.keys(fields), additionalProperties: false},
   annotations: {readOnlyHint: ['browser_status', 'browser_tabs', 'browser_snapshot', 'browser_screenshot', 'browser_logs'].includes(name), openWorldHint: true},
 }));
 
 const server = new Server({name:'abb-connected', version:'0.1.0'}, {capabilities:{tools:{}}});
-let selected;
+let selected, instance, isolated=false;
 const automatic = process.env.ABB_DEVICE_ID && process.env.ABB_FALLBACK_DEVICE_ID;
 async function target(signal) {
   if (selected) return selected;
@@ -31,6 +34,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:[
     inputSchema:{type:'object', properties:{details:{type:'boolean'}}, additionalProperties:false}},
   {name:'browser_select_device', description:'Select an online device by ID for this MCP session. Refresh browser_tabs after switching.',
     inputSchema:{type:'object', properties:{device:{type:'string'}}, required:['device'], additionalProperties:false}},
+  {name:'browser_new_instance', description:'Start a fresh isolated Chrome profile for this MCP thread. Use before parallel work. No prior cookies or tabs. Release to finish. Up to three extra profiles per desktop.',
+    inputSchema:{type:'object',properties:{},additionalProperties:false}},
   ...browserTools, ...fileTools,
 ]}));
 server.setRequestHandler(CallToolRequestSchema, async ({params}, {signal}) => {
@@ -42,15 +47,36 @@ server.setRequestHandler(CallToolRequestSchema, async ({params}, {signal}) => {
       if (args.details === true) return text(await inventory(devices,candidate,!!selected,signal));
       return text({selected:candidate??null,pinned:!!selected,devices});
     }
+    if (name === 'browser_new_instance') {
+      const device=await target(signal);
+      if(instance)throw Error('Release this instance first.');
+      isolated=true;
+      const records=await request('devices',{},signal);
+      if(!records.some(d=>d.device===device && d.instances))throw Error('Update the gateway and desktop for isolated instances.');
+      const key=randomUUID();
+      instance=key;
+      try {
+        const r=await request('call',{device,instance:key,create:true,name:'browser_wake',args:{}},signal);
+        if(r.isError)instance=undefined;
+        return r;
+      } catch(err){instance=undefined;throw err;}
+    }
     if (name === 'browser_select_device') {
+      if(instance)throw Error('Release this instance before switching devices.');
       const devices = await request('devices', {}, signal);
       if (!devices.some(d => d.device === args.device && d.online)) throw Error('Unknown or offline device.');
       selected = args.device;
+      isolated=false;
       return text({selected});
     }
-    if (fileTools.some(tool=>tool.name===name)) return text(await transfer(await target(signal),name,args,signal));
+    if(isolated && !instance)throw Error('Request a new instance, or explicitly select a device to return to its main profile.');
+    if (fileTools.some(tool=>tool.name===name)) return text(await transfer(await target(signal),name,args,signal,instance));
     if (!browserTools.some(tool=>tool.name===name)) throw Error('Unknown tool.');
-    return await request('call', {device:await target(signal), name, args}, signal);
+    const device=await target(signal);
+    const current=instance;
+    const r=await request('call',{device,instance:current,name,args},signal);
+    if(name==='browser_release' && !r.isError && instance===current)instance=undefined;
+    return r;
   } catch (err) {
     const message = err.code === 'ECONNRESET'
       ? 'Gateway disconnected. Outcome unknown. Inspect browser_tabs before retrying.'

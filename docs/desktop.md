@@ -6,8 +6,8 @@ The tray is a native Go process. It keeps an outbound WSS connection while linke
 
 First [check the private WSS route from the device](device-network.md). Tailscale is optional. The tray requires a trusted TLS certificate even on a LAN.
 
-- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha3-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
-- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha3-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
+- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha4-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
+- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha4-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
 
 Quit the tray before upgrading. The dedicated Stable profile lives in `chrome-stable` under the app data directory. Existing Edge and Chromium profiles in `profile` remain separate. Set `ABB_DESKTOP_BROWSER=msedge` on Windows or `ABB_DESKTOP_BROWSER=chromium` on Linux in the tray process environment to use the legacy browser explicitly. No automatic fallback or profile copying occurs.
 
@@ -59,3 +59,53 @@ Session permission covers both directions for the active desktop browser, includ
 Use the root npm lockfile, Linux x64, Go 1.27.5, NSIS 3, Python 3, bsdtar with zstd and a verified Windows x64 Node 24 distribution. Point `NODE_WIN_DIR` at the directory with node.exe and LICENSE. Run `apps/desktop/build.sh` from the checkout. Outputs and checksums are in `work/desktop/dist`. No signing keys are used.
 
 Run `npm run test:desktop` on Linux with OpenSSL and CHROMIUM_PATH. It uses a disposable TLS endpoint, Go test harness with automated consent and accelerated timers, the real gateway MCP and Chromium. For an installed smoke, run the installed Node binary with `test/desktop-installed.mjs` from the installation directory. The smoke uses an empty temporary profile. Neither check proves interactive tray behavior or a real login cycle.
+
+## Local assistance and parallel work (desktop alpha4)
+
+Upgrade the MCP client and gateway as well as the tray. The tray lists up to
+100 registered browsers from the same account under **Mis dispositivos**.
+Green means connected, gray means unreachable. A paused desktop disconnects
+and looks offline to its peers. With IAM, refresh the roster with
+`browser_devices` from an authorized session. The list contains names and
+connection states only.
+
+The primary profile remains persistent. In each additional MCP thread select
+the desktop, then call `browser_new_instance` before any navigation. The tray
+identifies up to three extra profiles as Hilo 1–3. They share the existing
+device link, start without the primary profile’s cookies or Sync, and have
+separate tabs and transfer permissions. Staged folders remain account-wide.
+Closing a temporary instance, disconnecting, idle shutdown or releasing it
+ends the temporary profile. Save work first. After release, request another
+instance or explicitly select the device again for the main profile. Multiple
+threads using the default profile still share that profile.
+
+The agent pointer marks targeted controls without moving the OS mouse.
+`browser_request_human` locks the requested instance, discards its recording
+and opens instructions in an offline Chrome context. **Mostrar** highlights
+a matching element. The help panel displays agent-supplied instructions.
+Verify the destination before entering information. Use the instance menu
+in the tray for **Tomar control humano** and **Devolver control**. Close
+sensitive pages before handing back. Check status and refresh tabs afterward.
+File transfer permission and account linking still have separate confirmations.
+
+## PR evidence with Capture
+
+1. Use a clean test profile, open the intended HTTP(S) document and inspect
+   it for private content. Start a take with `browser_record_start` and its
+   numeric tab ID. Choose **Permitir grabación y envío** on the matching
+   instance in the tray within 30 seconds. A previous transfer grant never
+   approves recording. IAM requires operation and download access.
+2. Perform the real interaction. Keep the same document and viewport. Capture
+   includes **visible text** even though it collects no audio or keystroke log.
+   It records one tab's renderer frames and trusted pointer events in the
+   main document. It temporarily sets an even viewport up to 1920 × 1080.
+   Navigation, privacy, disconnect, release or exceeding the 120 second,
+   3600 frame or 32 MiB limit can discard a take. Use short separate takes.
+3. Call `browser_record_stop` before releasing. It returns a private
+   `manifest.json` alongside numbered PNGs in the agent's downloads directory.
+   Alternatively use `browser_record_cancel` or **Descartar grabación**.
+4. Use the installed Capture plugin's Cirro launcher on the agent host.
+   Run `cirro encode-capture /absolute/take/manifest.json -o /absolute/take/recording.webm`
+   and inspect the result. Supply the recording and event metadata to Capture
+   for editing. Keep raw takes outside the repository. Review before sharing.
+   This integration does not change Capture preferences or post to a PR.
