@@ -96,24 +96,25 @@ function drawPointer({rect,previous,label,color,idleMs,guide,direction}) {
     if(fading || !host.isConnected)return false;
     clearTimeout(timer);
     timer=setTimeout(fade,idleMs);
-    // Stretch only the leading edge, with the tail anchored during the pull.
-    const capsule=(top,bottom)=>'path("M9 '+(top+6)+' Q9 '+top+' 15 '+top+' L15 '+top+
-      ' Q21 '+top+' 21 '+(top+6)+' L21 '+(bottom-6)+' Q21 '+bottom+' 15 '+bottom+
-      ' L15 '+bottom+' Q9 '+bottom+' 9 '+(bottom-6)+' Z")';
-    const slim=capsule(6,28);
-    const stretch=sign>0?capsule(6,33):capsule(1,28);
+    // Anchor the capsule to the arrow's left stem, not the SVG center.
+    // Only the leading end stretches. Keep the label and hotspot fixed.
+    const capsule=(top,bottom)=>'path("M3 '+(top+6.5)+' Q3 '+top+' 9.5 '+top+' L9.5 '+top+
+      ' Q16 '+top+' 16 '+(top+6.5)+' L16 '+(bottom-6.5)+' Q16 '+bottom+' 9.5 '+bottom+
+      ' L9.5 '+bottom+' Q3 '+bottom+' 3 '+(bottom-6.5)+' Z")';
+    const slim=capsule(5,29);
+    const stretch=sign>0?capsule(5,32.5):capsule(1.5,29);
     const shape='path("'+path.getAttribute('d')+'")';
     const current=getComputedStyle(path).d;
     morph?.cancel();
     chevron?.remove();
     chevron=document.createElementNS(svg.namespaceURI,'path');
-    chevron.setAttribute('d','M12.5 16 L15 18.5 L17.5 16');
+    chevron.setAttribute('d','M6.5 15.5 L9.5 18.5 L12.5 15.5');
     chevron.setAttribute('fill','none');
     chevron.setAttribute('stroke','white');
     chevron.setAttribute('stroke-width','1.6');
     chevron.setAttribute('stroke-linecap','round');
     chevron.setAttribute('stroke-linejoin','round');
-    chevron.style.transformOrigin='15px 17px';
+    chevron.style.transformOrigin='9.5px 17px';
     svg.append(chevron);
     const easing='cubic-bezier(.42,0,.2,1)';
     const frames=reduced?[{d:slim},{d:slim}]:[
@@ -124,7 +125,7 @@ function drawPointer({rect,previous,label,color,idleMs,guide,direction}) {
     const at=(offset,dy,opacity)=>({offset,opacity,transform:'translateY('+sign*dy+'px) scaleY('+sign+')'});
     const glyph=chevron;
     glyph.animate(reduced?[at(0,0,1),at(1,0,1)]:[
-      at(0,-3,0),at(.13,-3,0),at(.22,-2,1),at(.4,6,1),
+      at(0,-3,0),at(.13,-3,0),at(.22,-2,1),at(.4,5,1),
       at(.62,1,1),at(.71,2,1),at(.8,3,0),at(1,4,0)
     ],{duration:820}).onfinish=()=>glyph.remove();
     return true;
