@@ -252,8 +252,17 @@ switch (command) {
     }
     break;
   }
+  case 'status': {
+    const {choose,inventory} = await import('./devices.js');
+    const devices = await request('devices');
+    const view = await inventory(devices,choose(devices),false);
+    console.table(view.devices.map(d=>({name:d.name,state:d.state,
+      priority:d.device===view.preferred?'preferred':d.device===view.fallback?'fallback':'',
+      next:d.device===view.selected && d.online?'*':'',device:d.device})));
+    break;
+  }
   case 'devices': console.log(JSON.stringify(await request('devices'))); break;
   case 'revoke': console.log(JSON.stringify(await request('revoke', {device:value}))); break;
   case 'mcp': await import('./mcp.js'); break;
-  default: throw Error('Expected serve [port], serve-shared [port], login, logout, invite NAME, devices, revoke ID or mcp.');
+  default: throw Error('Expected serve [port], serve-shared [port], login, logout, invite NAME, devices, status, revoke ID or mcp.');
 }

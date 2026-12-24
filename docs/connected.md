@@ -67,3 +67,30 @@ Use `npm run gateway -- devices` to inspect links and `npm run gateway -- revoke
 ## Verification
 
 Run `npm run test:connected` with Chromium and OpenSSL available. The test uses disposable state, a local TLS proxy and the real stdio adapters. A fixture replaces the installed Docker launcher. Separate machines, service startup, public ingress and Windows packaging require separate acceptance.
+
+### Preferred device and fallback
+
+Set both `ABB_DEVICE_ID` and `ABB_FALLBACK_DEVICE_ID` in the MCP process
+environment to enable automatic selection. Use the IDs returned by
+`browser_devices`. If the preferred device is paired but offline, the first
+browser or file tool can select the named online fallback. A missing preferred
+record, two offline devices or a failed list request leaves the session
+unselected. It can try again on the next call. No other device is eligible.
+
+The first selection is pinned for that MCP session, even after release or a
+disconnect. Use `browser_select_device` to change it explicitly, then refresh
+status and tabs. Never replay a failed action against another profile.
+
+Run `node apps/gateway/index.js status` in the same environment for a device
+table. The star identifies the next configured selection. In MCP use
+`browser_devices` with `{"details":true}`. Detailed status checks require
+browser operation permission and do not wake sleeping browsers. A connected
+browser can be sleeping, running, busy, paused or unknown. Offline only means
+the gateway has no active device connection. Tray pause, private mode, Chrome
+setup and network loss can all look identical. Choose Resume in the tray after
+setup. Use Sleep to stay available while freeing memory.
+
+A phone can send instructions through an agent connected to this MCP host or
+run the status command through an existing trusted SSH client. The desktop
+device WebSocket is not an interactive web viewer. Human login and approval
+prompts remain on the selected computer.
