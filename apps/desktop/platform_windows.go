@@ -34,6 +34,9 @@ func prompt() (string, bool) {
 $f=New-Object Windows.Forms.Form
 $f.Text='Browser Bridge'
 $f.StartPosition='CenterScreen'
+$f.TopMost=$true
+$f.ShowInTaskbar=$true
+$f.Add_Shown({$f.Activate();$t.Select()})
 $f.FormBorderStyle='FixedDialog'
 $f.MaximizeBox=$false
 $f.MinimizeBox=$false
@@ -51,7 +54,9 @@ $b.DialogResult='OK'
 $f.AcceptButton=$b
 $f.Controls.AddRange(@($l,$t,$b))
 if ($f.ShowDialog() -eq 'OK') { [Console]::Write($t.Text) }`
-	cmd := hidden(filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-STA", "-NonInteractive", "-Command", dialog)
+	cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-STA", "-NonInteractive", "-Command", dialog)
+	// Suppress the console only. SW_HIDE can hide the first WinForms dialog.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	b, err := cmd.Output()
 	if err != nil {
 		notify("No se pudo abrir el diálogo de Windows PowerShell.")
