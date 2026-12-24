@@ -1,0 +1,227 @@
+import http from 'node:http';
+import {once} from 'node:events';
+import {unlinkSync, lstatSync, chmodSync, rmSync} from 'node:fs';
+import {randomBytes, randomUUID} from 'node:crypto';
+import {WebSocketServer} from 'ws';
+import {CallToolResultSchema} from '@modelcontextprotocol/sdk/types.js';
+import {validateArgs} from '../engine/browser.js';
+import {load, save, stateDir} from '../state.js';
+import {request, socketPath, shared} from './local.js';
+import {digest, secret, sharedAuth} from './auth.js';
+import {dirname, join} from 'node:path';
+import {endpoint, network} from './network.js';
+import {setTimeout as wait} from 'node:timers/promises';
+
+const uncertain = 'Connection interrupted. Outcome unknown. Inspect browser_tabs before retrying.';
+
+async function serve(override, multi) {
+  if (multi !== shared) throw Error('Set ABB_GATEWAY_SOCKET only for serve-shared.');
+  const path = socketPath();
+  if (multi) {
+    const parent = lstatSync(dirname(path));
+    if (!parent.isDirectory() || parent.uid !== process.getuid() || parent.mode & 0o022 ||
+        !(parent.mode & 0o2000)) throw Error('Use an owned setgid socket directory without group or other write access.');
+  } else {
+    const {folder}=await import('./files.js');
+    await Promise.all(['uploads','downloads'].map(folder));
+  }
+  const auth = multi ? sharedAuth(load('auth.json')) : null;
+  const registry = multi ? 'shared-devices.json' : 'devices.json';
+  const devices = new Map(load(registry, []));
+  if (multi && [...devices.values()].some(r => !/^[a-f0-9]{64}$/.test(r.owner)))
+    throw Error('Missing device ownership.');
+  const online = new Map();
+  const invitations = new Map();
+  const belongs = (device,owner) => devices.has(device) && (!multi || devices.get(device).owner === owner);
+  const {server:remote,host,port,url,loopback} = network(load('gateway.json',{}),override);
+  const sockets = new WebSocketServer({server:remote, path:'/device', maxPayload:17*1024*1024,
+    verifyClient:({req}) => !req.headers.origin && req.url === '/device'});
+  sockets.on('connection', ws => {
+    let id, handshakeSeen = false;
+    const deadline = setTimeout(() => ws.terminate(), 10000);
+    ws.alive = true;
+    ws.on('pong', () => { ws.alive = true; });
+    ws.on('error', () => ws.terminate());
+    ws.on('close', () => {
+      clearTimeout(deadline);
+      if (online.get(id) === ws) online.delete(id);
+      ws.pending?.finish(Error(uncertain));
+    });
+    ws.on('message', (buf, binary) => {
+      try {
+        if (binary || (!id && buf.length > 1024)) return ws.terminate();
+        const msg = JSON.parse(buf);
+        if (!id) {
+          if (handshakeSeen) return ws.terminate();
+          handshakeSeen = true;
+          const key = typeof msg.code === 'string' ? digest(msg.code) : null;
+          const invite = invitations.get(key);
+          if (msg.type === 'pair' && invite && Date.now() < invite.until) {
+            const token = secret();
+            const device = randomUUID();
+            const record = {name:invite.name, hash:digest(token)};
+            if (multi) record.owner = invite.owner;
+            invitations.delete(key);
+            save(registry, [...devices, [device, record]]);
+            devices.set(device, record);
+            return ws.send(JSON.stringify({type:'paired', device, token}), () => ws.close());
+          }
+          if (msg.type !== 'connect' || typeof msg.token !== 'string' ||
+              devices.get(msg.device)?.hash !== digest(msg.token)) return ws.close(4003);
+          if (online.has(msg.device)) return ws.close(4009);
+          id = msg.device;
+          clearTimeout(deadline);
+          online.set(id, ws);
+          return ws.send(JSON.stringify({type:'ready'}));
+        }
+        if (online.get(id) !== ws || !ws.pending || msg.id !== ws.pending.id) return;
+        const result = CallToolResultSchema.parse(msg.result);
+        ws.pending.finish(null, result);
+      } catch { ws.terminate(); }
+    });
+  });
+  const heartbeat = setInterval(() => {
+    for (const ws of sockets.clients) {
+      if (ws.readyState !== ws.OPEN) continue;
+      if (!ws.alive) ws.terminate();
+      else { ws.alive = false; ws.ping(); }
+    }
+  }, 15000);
+  heartbeat.unref();
+
+  async function handle(path, {name, device, args}, res, owner) {
+    switch (path) {
+      case '/identity': return {owner};
+      case '/invite': {
+        if (typeof name !== 'string' || !/^[\p{L}\p{N} ._-]{1,48}$/u.test(name) || !name.trim())
+          throw Error('Provide a device name (1–48 letters, digits, spaces, . _ -).');
+        const code = randomBytes(16).toString('base64url');
+        for (const [key, previous] of invitations)
+          if (previous.owner === owner || previous.until <= Date.now()) invitations.delete(key);
+        const invite = {owner, name, until:Date.now()+300000};
+        invitations.set(digest(code), invite);
+        return {code, name, expires:invite.until, url};
+      }
+      case '/devices':
+        return [...devices].filter(([id]) => belongs(id,owner)).map(([device, {name}]) => ({device, name, online:online.has(device)}));
+      case '/revoke': {
+        if (!belongs(device,owner)) throw Error('Unknown device.');
+        save(registry, [...devices].filter(([id]) => id !== device));
+        devices.delete(device);
+        const ws = online.get(device);
+        online.delete(device);
+        ws?.pending?.finish(Error(uncertain));
+        ws?.close(4003);
+        return {revoked:device};
+      }
+      case '/call': {
+        if (multi && !belongs(device,owner)) throw Error('Unknown device.');
+        if (name !== 'browser_files') validateArgs(name, args);
+        const ws = online.get(device);
+        if (!ws || ws.readyState !== ws.OPEN) throw Error('Device offline. Check browser_devices.');
+        if (ws.pending) throw Error('Device busy.');
+        return new Promise((resolve, reject) => {
+          const id = randomUUID();
+          const cancel = () => {
+            finish(Error(uncertain));
+            ws.terminate();
+          };
+          const timer = setTimeout(cancel, name === 'browser_wake' ? 75000 : 40000);
+          function finish(error, result) {
+            clearTimeout(timer);
+            res.off('close', cancel);
+            ws.pending = undefined;
+            if (error) reject(error);
+            else resolve(result);
+          }
+          ws.pending = {id, finish};
+          res.once('close', cancel);
+          ws.send(JSON.stringify({id, name, args}), error => { if (error) ws.terminate(); });
+        });
+      }
+      default: throw Error('Unknown operation.');
+    }
+  }
+
+  const local = http.createServer(async (req, res) => {
+    try {
+      if (req.method !== 'POST' || req.headers.origin) return res.writeHead(403).end();
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        if ((size += chunk.length) > 256*1024) throw Error('Request too large.');
+        chunks.push(chunk);
+      }
+      if (res.destroyed) return;
+      const body = JSON.parse(Buffer.concat(chunks));
+      let owner;
+      if (auth) {
+        try {
+          const result = await auth(req.url, req.headers.authorization, body);
+          if (result.reply) return res.end(JSON.stringify(result.reply));
+          owner = result.owner;
+        } catch {
+          return res.writeHead(401).end(JSON.stringify({error:'Authentication failed. Check login or provider settings.'}));
+        }
+      }
+      if (res.destroyed) return;
+      res.end(JSON.stringify(await handle(req.url, body, res, owner)));
+    } catch (err) { res.writeHead(400).end(JSON.stringify({error:err.message})); }
+  });
+  try {
+    if (!lstatSync(path).isSocket()) throw Error('Invalid gateway socket.');
+    await request('devices',{},undefined,false);
+    throw Error('Gateway already running.');
+  } catch (err) {
+    if (err.code === 'ECONNREFUSED') unlinkSync(path);
+    else if (err.code !== 'ENOENT') throw err;
+  }
+  local.listen(path);
+  await once(local, 'listening');
+  if (multi) chmodSync(path,0o660);
+  remote.listen(port, host);
+  await once(remote, 'listening');
+  console.log('Gateway listening on',loopback ? 'loopback' : host,'port', remote.address().port);
+}
+
+const [command, value] = process.argv.slice(2);
+switch (command) {
+  case 'serve-shared':
+  case 'serve': await serve(value === undefined ? undefined : Number(value), command === 'serve-shared'); break;
+  case 'login': {
+    if (!shared || !process.stderr.isTTY) throw Error('Use a private terminal and set ABB_GATEWAY_SOCKET.');
+    stateDir();
+    const {ticket,url,code,interval} = await request('login',{},undefined,false);
+    console.error('Open',url,'and enter',code);
+    let result = {interval};
+    while (result.interval) {
+      await wait(result.interval*1000+100);
+      result = await request('poll',{ticket},undefined,false);
+    }
+    if (!result.credential) throw Error('Login failed.');
+    save('session.json',{...result,socket:socketPath()});
+    console.error('Signed in until',new Date(result.until).toISOString());
+    break;
+  }
+  case 'logout': {
+    if (!shared) throw Error('Set ABB_GATEWAY_SOCKET.');
+    await request('logout');
+    rmSync(join(stateDir(),'session.json'));
+    break;
+  }
+  case 'invite': {
+    const explicit = process.argv[4] === undefined ? undefined : endpoint(process.argv[4]);
+    const invite = await request('invite', {name:value});
+    if (!explicit && !invite.url) console.log(JSON.stringify(invite));
+    else {
+      const url = explicit ?? endpoint(invite.url);
+      url.hash = invite.code;
+      console.log(url.href);
+    }
+    break;
+  }
+  case 'devices': console.log(JSON.stringify(await request('devices'))); break;
+  case 'revoke': console.log(JSON.stringify(await request('revoke', {device:value}))); break;
+  case 'mcp': await import('./mcp.js'); break;
+  default: throw Error('Expected serve [port], serve-shared [port], login, logout, invite NAME, devices, revoke ID or mcp.');
+}

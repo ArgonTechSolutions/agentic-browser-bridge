@@ -1,0 +1,228 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFile,spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {chmod, mkdir, mkdtemp, rm, readFile, writeFile, stat} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {promisify} from 'node:util';
+import http from 'node:http';
+import https from 'node:https';
+import {WebSocket} from 'ws';
+import {exportJWK,generateKeyPair,SignJWT} from 'jose';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+import {digest,secret} from '../apps/gateway/auth.js';
+
+const gateway='apps/gateway/index.js';
+const exec=promisify(execFile);
+const cli=async (env,...args)=>JSON.parse((await exec(process.execPath,[gateway,...args],{env})).stdout);
+
+async function setup(t) {
+  const dir=await mkdtemp(join(tmpdir(),'abb-share-'));
+  const socket=join(dir,'run','gateway.sock');
+  const env={...process.env,ABB_CONNECTED_DIR:join(dir,'state'),ABB_GATEWAY_SOCKET:socket};
+  const children=new Set();
+  t.after(async ()=>{
+    for(const child of children){child.kill('SIGKILL');await once(child,'exit');}
+    await rm(dir,{recursive:true,force:true});
+  });
+  await mkdir(join(dir,'run'));
+  await chmod(join(dir,'run'),0o2750);
+  await mkdir(env.ABB_CONNECTED_DIR,{mode:0o700});
+  async function serve(config) {
+    await writeFile(join(env.ABB_CONNECTED_DIR,'auth.json'),JSON.stringify(config),{mode:0o600});
+    const hub=spawn(process.execPath,[gateway,'serve-shared','0'],{env,stdio:['ignore','pipe','inherit']});
+    children.add(hub);
+    hub.once('exit',()=>children.delete(hub));
+    const [line]=await Promise.race([once(hub.stdout,'data'),once(hub,'exit').then(()=>{throw Error('Startup failed');})]);
+    const port=Number(String(line).match(/loopback port (\d+)/)[1]);
+    assert.equal((await stat(socket)).mode & 0o777,0o660);
+    return {port,hub};
+  }
+  async function user(id,credential) {
+    const path=join(dir,id);
+    await mkdir(path,{mode:0o700});
+    if (credential) await writeFile(join(path,'session.json'),JSON.stringify({socket,credential}),{mode:0o600});
+    return {...env,ABB_CONNECTED_DIR:path};
+  }
+  function post(path,credential,body={}) {
+    return new Promise((resolve,reject)=>{
+      const req=http.request({socketPath:socket,path,method:'POST',
+        headers:credential?{authorization:'Bearer '+credential}:{}},res=>{
+        let result='';
+        res.on('data',chunk=>result+=chunk);
+        res.on('end',()=>resolve([res.statusCode,JSON.parse(result)]));
+      });
+      req.on('error',reject);
+      req.end(JSON.stringify(body));
+    });
+  }
+  return {serve,user,post,dir,env};
+}
+
+test('shared gateway isolates two MCP clients, file operations and persistent ownership',{timeout:30000},async t=>{
+  const {serve,user,post}=await setup(t);
+  const a=secret(), b=secret();
+  const config={strategy:'tokens',accounts:[{id:'alice',sha256:digest(a)},{id:'bob',sha256:digest(b)}]};
+  const alice=await user('alice',a), bob=await user('bob',b);
+  let {hub,port}=await serve(config);
+  for (const token of [null,secret()]) assert.equal((await post('/devices',token))[0],401);
+  const inviteA=await cli(alice,'invite','Laptop'),inviteB=await cli(bob,'invite','Laptop');
+  async function handshake(message) {
+    const ws=new WebSocket('ws://127.0.0.1:'+port+'/device');
+    t.after(()=>ws.terminate());
+    await once(ws,'open');
+    ws.send(JSON.stringify(message));
+    const [response]=await once(ws,'message');
+    return {ws,data:JSON.parse(response)};
+  }
+  const pair=async ({code})=>(await handshake({type:'pair',code})).data;
+  const [da,db]=await Promise.all([pair(inviteA),pair(inviteB)]);
+  const calls=[];
+  async function connect(record) {
+    const {ws,data}=await handshake({...record,type:'connect'});
+    assert.equal(data.type,'ready');
+    ws.on('message',buf=>{
+      const msg=JSON.parse(buf);
+      calls.push(record.device);
+      ws.send(JSON.stringify({id:msg.id,result:{content:[{type:'text',text:JSON.stringify({phase:'sleeping'})}]}}));
+    });
+    return ws;
+  }
+  await Promise.all([connect(da),connect(db)]);
+  async function agent(env) {
+    const client=new Client({name:'shared-test',version:'1'});
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[gateway,'mcp'],env}));
+    t.after(()=>client.close());
+    return async (name,args={},failure=false)=>{
+      const r=await client.callTool({name,arguments:args});
+      assert.equal(!!r.isError,failure);
+      return failure?null:JSON.parse(r.content[0].text);
+    };
+  }
+  const [ca,cb]=await Promise.all([agent(alice),agent(bob)]);
+  for(const [call,own,other] of [[ca,da,db],[cb,db,da]]){
+    assert.deepEqual((await call('browser_devices')).devices.map(d=>d.device),[own.device]);
+    await call('browser_select_device',{device:other.device},true);
+    await call('browser_select_device',{device:own.device});
+    assert.equal((await call('browser_status')).phase,'sleeping');
+  }
+  const injected=await agent({...alice,ABB_DEVICE_ID:db.device});
+  await injected('browser_status',{},true);
+  await injected('browser_downloads',{},true);
+  for(const path of ['/revoke','/call']){
+    const spoof={device:da.device,owner:(await post('/identity',a))[1].owner,name:'browser_files',args:{op:'list'}};
+    assert.deepEqual(await post(path,b,spoof),[400,{error:'Unknown device.'}]);
+  }
+  assert.deepEqual(calls,[da.device,db.device]);
+  const folder=(await ca('browser_uploads')).dir;
+  await writeFile(join(folder,'only-a.txt'),'fixture');
+  assert.equal((await ca('browser_uploads')).files.length,1);
+  assert.deepEqual((await cb('browser_uploads')).files,[]);
+  assert.notEqual((await cb('browser_uploads')).dir,folder);
+  hub.kill('SIGKILL');
+  await once(hub,'exit');
+  ({hub,port}=await serve(config));
+  assert.deepEqual(await cli(alice,'devices'),[{device:da.device,name:'Laptop',online:false}]);
+  const ws=await connect(da);
+  const close=once(ws,'close');
+  await cli(alice,'revoke',da.device);
+  assert.equal((await close)[0],4003);
+  assert.deepEqual(await cli(alice,'devices'),[]);
+  assert.equal((await cli(bob,'devices'))[0].device,db.device);
+});
+
+test('OIDC login via private terminal, issuer validation, logout and session isolation',{timeout:30000},async t=>{
+  const {serve,user,post,dir,env}=await setup(t);
+  const cert=join(dir,'cert.pem'),key=join(dir,'key.pem');
+  await exec('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert]);
+  env.NODE_EXTRA_CA_CERTS=cert;
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const jwk=await exportJWK(publicKey);
+  let subject='first',bad='',polls=0;
+  const provider=https.createServer({key:await readFile(key),cert:await readFile(cert)},async(req,res)=>{
+    res.setHeader('content-type','application/json');
+    if(req.url==='/keys') return res.end(JSON.stringify({keys:[{...jwk,kid:'test'}]}));
+    let body='';
+    for await (const chunk of req) body+=chunk;
+    const fields=new URLSearchParams(body);
+    assert.equal(fields.get('client_id'),'abb');
+    if(req.url==='/device') {
+      assert.equal(fields.get('scope'),'openid');
+      return res.end(JSON.stringify({user_code:'TEST-CODE',verification_uri:issuer+'/verify',
+        device_code:'fixture',interval:1,expires_in:60}));
+    }
+    assert.equal(req.url,'/token');
+    assert.equal(fields.get('device_code'),'fixture');
+    if(++polls===1) return res.writeHead(400).end(JSON.stringify({error:'authorization_pending'}));
+    const id_token=await new SignJWT({email:'same@example.org'}).setProtectedHeader({alg:'RS256',kid:'test'})
+      .setSubject(subject).setAudience(bad==='aud'?'other':'abb').setIssuer(bad==='iss'?issuer+'/other':issuer)
+      .setIssuedAt().setExpirationTime(bad==='exp'?'0s':'1m').sign(privateKey);
+    res.end(JSON.stringify({id_token}));
+  });
+  provider.listen(0,'127.0.0.1');
+  await once(provider,'listening');
+  t.after(()=>provider.close());
+  const issuer='https://127.0.0.1:'+provider.address().port;
+  await serve({strategy:'oidc',issuer,clientId:'abb',jwksUri:issuer+'/keys',
+    deviceEndpoint:issuer+'/device',tokenEndpoint:issuer+'/token'});
+  const one=await user('one'),two=await user('two');
+  const login=async vars=>{
+    const {stdout}=await exec('script',['-qec','node apps/gateway/index.js login','/dev/null'],{env:vars});
+    assert.match(stdout,/TEST-CODE/);
+    const path=join(vars.ABB_CONNECTED_DIR,'session.json');
+    assert.equal((await stat(path)).mode & 0o777,0o600);
+    const {credential}=JSON.parse(await readFile(path));
+    assert.ok(!stdout.includes(credential));
+    return credential;
+  };
+  const a=await login(one);
+  assert.deepEqual(await cli(one,'devices'),[]);
+  subject='second';
+  const b=await login(two);
+  const owner=async c=>(await post('/identity',c))[1].owner;
+  assert.notEqual(await owner(a),await owner(b));
+  await exec(process.execPath,[gateway,'logout'],{env:one});
+  assert.equal((await post('/devices',a))[0],401);
+  assert.equal((await post('/devices',b))[0],200);
+  for(bad of ['iss','aud','exp']){
+    const [,flow]=await post('/login');
+    assert.ok(flow.ticket);
+    await new Promise(resolve=>setTimeout(resolve,1100));
+    assert.equal((await post('/poll',null,{ticket:flow.ticket}))[0],401);
+    assert.equal((await post('/poll',null,{ticket:flow.ticket}))[0],401);
+  }
+});
+
+test('configured endpoint, proxy isolation and direct TLS', {timeout:20000},async t=>{
+  const {network}=await import('../apps/gateway/network.js');
+  const publicUrl='wss://bridge.example.org:8443/device';
+  for (const invalid of [
+    {listenHost:'0.0.0.0',publicUrl}, {listenHost:'0.0.0.0',trustedProxy:true},
+    {port:65536},{tls:null},{listenHost:'localhost'},{host:'::1'},
+    {publicUrl:'ws://bridge.example.org/device'},{publicUrl:publicUrl+'#secret'},
+    {publicUrl:'wss://user@bridge.example.org/device'}, {tls:{keyFile:'relative'}}
+  ]) assert.throws(()=>network(invalid));
+  const proxied=network({listenHost:'0.0.0.0',trustedProxy:true,publicUrl,port:9999});
+  assert.equal(proxied.port,9999);
+  assert.equal(proxied.url,publicUrl);
+  const {dir,env,user,serve}=await setup(t);
+  const certFile=join(dir,'cert.pem'),keyFile=join(dir,'key.pem');
+  await exec('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',keyFile,'-out',certFile]);
+  await writeFile(join(env.ABB_CONNECTED_DIR,'gateway.json'),JSON.stringify({publicUrl,tls:{keyFile,certFile}}));
+  const token=secret(),caller=await user('alice',token);
+  const {port}=await serve({strategy:'tokens',accounts:[{id:'alice',sha256:digest(token)}]});
+  const {stdout}=await exec(process.execPath,[gateway,'invite','Laptop'],{env:caller});
+  const invitation=new URL(stdout.trim());
+  const code=invitation.hash.slice(1);
+  invitation.hash='';
+  assert.equal(invitation.href,publicUrl);
+  const ws=new WebSocket('wss://127.0.0.1:'+port+'/device',{ca:await readFile(certFile)});
+  t.after(()=>ws.terminate());
+  await once(ws,'open');
+  ws.send(JSON.stringify({type:'pair',code}));
+  assert.equal(JSON.parse((await once(ws,'message'))[0]).type,'paired');
+});

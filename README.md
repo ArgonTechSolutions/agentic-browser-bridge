@@ -109,6 +109,18 @@ abb down                       # removes container/network; profile retained
 
 Update the CLI by downloading/verifying a new release and running its installer, then read its upgrade notes before `abb update NEW_VERSION`. There is no automatic updater or moving `latest` tag. [Operations](docs/operations.md) covers backups, rollback, removal and resource limits.
 
+## Connected devices (experimental)
+
+Keep a dedicated Chrome profile on [Windows or Arch Linux](docs/desktop.md)
+and connect it to a Linux gateway over [outbound WSS](docs/device-network.md).
+Agents use a local stdio MCP adapter. Choose a [personal gateway](docs/connected.md)
+or a [shared gateway](docs/shared-gateway.md) with per-user tokens or OIDC.
+The desktop worker starts on demand and closes after inactivity. Always
+use an isolated profile and check the trusted gateway before pairing.
+
+The desktop engine under `apps/engine` shares control by default after pairing.
+The standalone viewer keeps its existing human-first control model.
+
 ## Limits and security
 
 Some websites restrict automation, require human checks, reject server IPs, or expire sessions. Human takeover makes intervention possible; it does not guarantee access. Sites such as Cloudflare are examples, not special product integrations. Hardware-bound passkeys, local-device authentication and clipboard/file interactions may require different handling.

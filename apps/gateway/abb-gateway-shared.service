@@ -1,0 +1,16 @@
+[Unit]
+Description=Browser Bridge shared device gateway
+
+[Service]
+WorkingDirectory=%h/agentic-browser-bridge
+Environment=ABB_CONNECTED_DIR=%h/.local/state/abb-shared
+Environment=ABB_GATEWAY_SOCKET=/srv/abb/run/gateway.sock
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node apps/gateway/index.js serve-shared
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

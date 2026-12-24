@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+cd "$(dirname "$0")"
+root=$(realpath ../..)
+out="$root/work/desktop/dist"
+mkdir -p "$out"
+build=$(mktemp -d "$root/work/desktop/build.XXXXXX")
+trap 'rm -rf -- "$build"' EXIT
+export CGO_ENABLED=0 GOARCH=amd64
+win="$build/windows"
+arch="$build/arch"
+linux="$arch/opt/browser-bridge"
+mkdir -p "$win" "$linux"
+GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$linux/browser-bridge" .
+GOOS=windows go build -trimpath -buildvcs=false -ldflags="-s -w -H windowsgui" -o "$win/BrowserBridge.exe" .
+for dir in "$linux" "$win"; do
+  mkdir -p "$dir"/{apps/engine,apps/desktop,node_modules,licenses}
+  cp "$root"/{LICENSE,NOTICE} "$dir"
+  cp "$root"/apps/engine/{browser,control,health}.js "$dir/apps/engine"
+  echo '{"type":"module"}' > "$dir/package.json"
+  cp ../files.js "$dir/apps"
+  cp worker.mjs files.mjs "$dir/apps/desktop"
+  cp -R "$root/node_modules/playwright-core" "$dir/node_modules/"
+  cp "$(go env GOROOT)/LICENSE" "$dir/licenses/go.txt"
+  for mod in github.com/energye/systray github.com/godbus/dbus/v5 github.com/gorilla/websocket golang.org/x/sys; do
+    src=$(go list -m -f '{{.Dir}}' "$mod")
+    cp "$src/LICENSE" "$dir/licenses/$(basename "$mod").txt"
+  done
+done
+cp "$NODE_WIN_DIR/node.exe" "$win/"
+cp "$NODE_WIN_DIR/LICENSE" "$win/licenses/node.txt"
+cp windows.nsi "$build/"
+cd "$build"
+python3 - <<'PY'
+from pathlib import Path
+with open("remove.nsh","w") as f:
+ for path in sorted(Path("windows").rglob("*"),reverse=True):
+  rel=str(path.relative_to("windows")).replace("/","\\")
+  print(('RMDir' if path.is_dir() else 'Delete')+' "$INSTDIR\\'+rel+'"',file=f)
+PY
+makensis -V2 windows.nsi
+mv BrowserBridge-Setup-x64.exe "$out/BrowserBridge-Setup-alpha3-x64.exe"
+cd "$arch"
+mkdir -p usr/bin usr/share/applications usr/share/licenses/browser-bridge
+cp opt/browser-bridge/LICENSE usr/share/licenses/browser-bridge/
+ln -s /opt/browser-bridge/browser-bridge usr/bin/browser-bridge
+cat > usr/share/applications/browser-bridge.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Browser Bridge
+Comment=Vincular un navegador dedicado con agentes MCP
+Exec=/usr/bin/browser-bridge
+Icon=web-browser
+Categories=Network;
+Terminal=false
+DESKTOP
+cat > .PKGINFO <<INFO
+pkgname = browser-bridge
+pkgbase = browser-bridge
+pkgver = 0.1.0alpha3-1
+pkgdesc = Browser Bridge desktop device for MCP
+url = https://github.com/ArgonTechSolutions/agentic-browser-bridge
+builddate = $(date +%s)
+packager = Argon Tech Solutions
+size = $(du -sb opt usr | awk '{s+=$1}END{print s}')
+arch = x86_64
+license = Apache-2.0
+optdepend = google-chrome: default browser (Chrome Stable)
+optdepend = chromium: alternative with ABB_DESKTOP_BROWSER=chromium
+depend = nodejs>=24
+depend = zenity
+depend = libsecret
+optdepend = gnome-keyring: Secret Service if the desktop has no provider
+INFO
+bsdtar --uid 0 --gid 0 --uname root --gname root -c --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256' .PKGINFO opt usr | gzip -n > .MTREE
+bsdtar --uid 0 --gid 0 --uname root --gname root --zstd -cf "$out/browser-bridge-0.1.0alpha3-1-x86_64.pkg.tar.zst" .PKGINFO .MTREE opt usr
+cd "$out"
+sha256sum BrowserBridge-Setup*x64.exe browser-bridge-*.pkg.tar.zst > SHA256SUMS
+cat SHA256SUMS

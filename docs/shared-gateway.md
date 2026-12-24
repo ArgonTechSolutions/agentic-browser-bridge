@@ -1,0 +1,178 @@
+# Shared gateway (experimental)
+
+One Linux service can accept desktop connections from several people. Each person
+runs the CLI and stdio MCP as their **own Linux account** on that host. Keep
+different users in separate OS accounts. Processes running as the same account
+can read each other's credentials and staged files. The gateway operator, root,
+identity provider and TLS terminator are trusted.
+
+## Choose one mode
+
+| Entry point | Identity | Appropriate use |
+| --- | --- | --- |
+| `serve` | Private Unix socket owner | [Personal installation](connected.md) |
+| `serve-shared` with `tokens` | Operator-assigned immutable ID | Private installations with existing secret distribution |
+| `serve-shared` with `oidc` | Exact issuer and subject | SSO with a public client and device authorization |
+
+The server decides the strategy. There is no anonymous or personal fallback in
+shared mode. A private network provides reachability. Only the outbound device
+WebSocket uses the [TLS route](device-network.md). Never proxy the Unix socket.
+
+## Operator setup
+
+Use Node 24+ and `npm ci --ignore-scripts`. Run one process per registry. Use a
+dedicated service account with a private 0700 `ABB_CONNECTED_DIR` outside the
+checkout. Place `auth.json` there with mode 0600. Give clients a separate trusted
+copy of the application or a read-only installation.
+
+Set `ABB_GATEWAY_SOCKET` to an absolute Unix socket path such as
+`/srv/abb/run/gateway.sock`. Provision the parent directory in advance, owned by
+the service account with the client group, mode **2750**. Its setgid bit gives
+the socket the client group. The socket is 0660. Keep the entire path under
+trusted ownership with no writable ancestors for client accounts. Only allow
+intended users in that group. They do not need access to the registry.
+
+For OIDC, create a dedicated public application restricted to the intended users
+at the provider. Enable device authorization and signed ID tokens. Example
+`auth.json` with illustrative URLs follows. Use the provider's actual issuer,
+client ID, device authorization endpoint, token endpoint and signing key URL.
+Preserve any trailing slash in the issuer.
+
+```json
+{
+  "strategy": "oidc",
+  "issuer": "https://id.example.org/application/o/bridge/",
+  "clientId": "bridge",
+  "deviceEndpoint": "https://id.example.org/application/o/device/",
+  "tokenEndpoint": "https://id.example.org/application/o/token/",
+  "jwksUri": "https://id.example.org/application/o/bridge/jwks/"
+}
+```
+
+For [authentik](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/device_code),
+verify that the active brand already has a device code flow. Review changes to a
+shared brand separately. The gateway requests only `openid`, validates the ID
+token signature (RS256, PS256 or ES256), issuer, audience, authorized party,
+issue time, expiry and subject. Email and display name do not grant ownership.
+Use a dedicated client and stable subject mapping. The gateway exchanges the
+device code itself and keeps no provider tokens after login.
+
+For the alternative token strategy use this shape instead.
+
+```json
+{"strategy":"tokens","accounts":[{"id":"member-01","sha256":"<64 lowercase hex characters>"}]}
+```
+
+Provision a distinct 32-byte random value per account through a secret manager.
+Encode it as unpadded base64url (43 characters). Store only the SHA-256 digest of
+that encoded string in the server configuration. Provision the following
+`session.json` privately in that user's client directory with mode 0600.
+Never pass credentials as command arguments or commit them. Remove a digest and
+restart the service to revoke it. Never recycle user IDs.
+
+```json
+{"socket":"/srv/abb/run/gateway.sock","credential":"<encoded credential>"}
+```
+
+Start with `node apps/gateway/index.js serve-shared 8787` or adapt the
+[systemd user service](../apps/gateway/abb-gateway-shared.service). Check paths,
+service account startup after reboot and private route lifetime independently.
+
+## Use the gateway
+
+Each user sets the following in their own shell and MCP environment. Use
+absolute paths in client configuration. The client state directory must be
+private, owned by the user and distinct from the service directory.
+
+```sh
+export ABB_CONNECTED_DIR="$HOME/.local/state/abb-agent"
+export ABB_GATEWAY_SOCKET=/srv/abb/run/gateway.sock
+# OIDC only, in a private interactive terminal
+node apps/gateway/index.js login
+# Both shared strategies
+node apps/gateway/index.js devices
+node apps/gateway/index.js invite Laptop wss://bridge.example.org/device
+```
+
+For SSO, open the displayed verification URL on a trusted device, check the
+provider and application, then enter only the code from your own terminal.
+Never accept someone else's login request. A successful login writes a new
+0600 session file. The gateway keeps a session digest in memory for eight hours.
+Use `node apps/gateway/index.js logout` to revoke the current SSO session.
+Restarting the gateway invalidates all SSO sessions and outstanding invitations.
+Provider account changes do not terminate existing sessions immediately. Restart
+the gateway for immediate global invalidation. A logout or expiry does not
+cancel actions already sent to a browser or remove device pairings.
+
+[Link the desktop](desktop.md#install-and-link) with the private invitation.
+Only the latest invitation **per user** works, for five minutes and a single use.
+Run the [MCP adapter](connected.md#use-from-an-agent) with both environment
+variables. Each process pins its credential at startup. Restart it after login.
+Use `browser_devices` and `browser_select_device`. Use `browser_uploads` to find
+the account-specific staging directory and `browser_download` for the resulting
+path. Files stay in the agent's own state directory under identity-prefixed
+folders. Device-side consent still applies.
+
+## Upgrades and verification
+
+The shared registry is `shared-devices.json`. Personal `devices.json` entries
+are never assigned to the first person who signs in. Keep the personal gateway
+and its endpoint available while testing a separate shared route. Pair each
+device explicitly under its owner. A desktop can hold one link at a time.
+Returning a re-paired desktop to the original service requires pairing again.
+Back up registries privately. Changing strategies or issuer/subject mappings
+requires deliberate re-enrollment.
+
+Run `npm run test:connected` with Chromium, OpenSSL and util-linux `script`.
+The tests include two clients, synthetic devices, persistence and a temporary
+HTTPS OIDC provider. Run `npm run test:desktop` for the desktop harness with
+both modes. Verify two distinct real accounts and restart behavior separately
+before admitting users.
+
+## Network topologies
+
+Put optional `gateway.json` in the **service** state directory beside
+`auth.json`. The same network settings work with personal mode. The port
+argument to `serve` or `serve-shared` takes precedence. Without a file the
+listener remains HTTP on 127.0.0.1:8787. The agent socket is configured
+separately and must stay local.
+
+| Deployment | Listener | TLS termination |
+| --- | --- | --- |
+| Same host proxy or mesh ingress | Loopback IP | Reverse proxy |
+| Separate proxy or container | Private IP or container interface | Trusted reverse proxy on a restricted network |
+| Direct WSS | Specific LAN or VPN IP | Gateway with certificate and key |
+
+For a local proxy, forward only WebSocket upgrades to `/device` and set the
+address that the desktops will actually use, including a non-default port.
+
+```json
+{"listenHost":"127.0.0.1","port":8787,"publicUrl":"wss://bridge.example.org:8443/device"}
+```
+
+For a separate proxy, configure the upstream network to accept connections
+only from that proxy. Setting `trustedProxy` explicitly permits unencrypted
+traffic to the listener. The gateway does not interpret forwarded identity
+headers. Do not publish this port directly.
+
+```json
+{"listenHost":"10.0.0.8","port":8787,"trustedProxy":true,"publicUrl":"wss://bridge.example.org/device"}
+```
+
+For direct TLS, provide absolute paths to a full certificate chain and private
+key readable only by the service. Configure renewal separately and restart
+the gateway to reload them. A restart ends SSO sessions and invitations.
+
+```json
+{
+  "listenHost":"10.0.0.8",
+  "port":8443,
+  "publicUrl":"wss://bridge.example.org:8443/device",
+  "tls":{"certFile":"/run/credentials/bridge/fullchain.pem","keyFile":"/run/credentials/bridge/key.pem"}
+}
+```
+
+When `publicUrl` is set, `node apps/gateway/index.js invite Laptop` prints a
+complete private invitation. Explicit WSS addresses still override this
+default. The URL does not configure DNS, routing, certificate issuance or
+access policy. See [device networking](device-network.md) for verification.

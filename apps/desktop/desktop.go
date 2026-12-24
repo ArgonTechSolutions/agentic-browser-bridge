@@ -1,0 +1,368 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+)
+
+type desktop struct {
+	dir            string
+	command        func() *exec.Cmd
+	setup          func() *exec.Cmd
+	update         func(string)
+	notify         func(string)
+	approve        func(string) bool
+	actions        chan string
+	current        link
+	idle, released time.Duration
+}
+
+func (d *desktop) run() {
+	var network chan event
+	var cancel context.CancelFunc
+	var online *session
+	var worker *engine
+	var pending string
+	var configuring chan error
+	var private, waiting, allowed bool
+	var approval chan bool
+	var held call
+	resetFiles := func(hidden bool) {
+		allowed = false
+		approval = nil
+		if worker != nil {
+			_ = json.NewEncoder(worker.input).Encode(call{Name: "local_reset", Args: json.RawMessage(fmt.Sprintf("{\"hidden\":%t}", hidden))})
+		}
+	}
+	var timeout, deadline <-chan time.Time
+	out := make(chan output, 8)
+	lock := filepath.Join(d.dir, "paused")
+	_, err := os.Stat(lock)
+	paused := !os.IsNotExist(err)
+	status := func() {
+		switch {
+		case configuring != nil:
+			d.update("Configurando Chrome · conexión pausada")
+		case private:
+			d.update("Privado · agentes desconectados")
+		case paused:
+			d.update("Conexión pausada")
+		case d.current.Device == "":
+			d.update("Sin vincular")
+		case online == nil:
+			d.update("Reconectando…")
+		case worker == nil:
+			d.update("Conectado · en reposo")
+		case waiting:
+			d.update("Conectado · solicita ayuda")
+		default:
+			d.update("Conectado · navegador activo")
+		}
+	}
+	start := func() {
+		if !paused && d.current.Device != "" {
+			var ctx context.Context
+			ctx, cancel = context.WithCancel(context.Background())
+			network = make(chan event)
+			go connect(ctx, d.current, network)
+		}
+		status()
+	}
+	stop := func() {
+		if cancel != nil {
+			cancel()
+		}
+		allowed = false
+		approval = nil
+		network = nil
+		online = nil
+		pending = ""
+		deadline = nil
+	}
+	sleep := func() {
+		allowed = false
+		approval = nil
+		worker.close()
+		worker = nil
+		timeout = nil
+		waiting = false
+		private = false
+		status()
+	}
+	reply := func(id string, data json.RawMessage) {
+		if online != nil && id != "" {
+			select {
+			case online.replies <- response{id, data}:
+			default:
+				online.socket.Close()
+			}
+		}
+	}
+	wake := func(req call) error {
+		if worker == nil {
+			var err error
+			worker, err = startEngine(d.command(), out)
+			if err != nil {
+				return err
+			}
+		}
+		if private {
+			resetFiles(true)
+		}
+		if err := json.NewEncoder(worker.input).Encode(req); err != nil {
+			return err
+		}
+		pending = req.Name
+		deadline = time.After(32 * time.Second)
+		return nil
+	}
+	var id string
+	start()
+	for {
+		select {
+		case err := <-configuring:
+			configuring = nil
+			status()
+			if err != nil {
+				d.notify("Chrome terminó con un error. La conexión sigue pausada.")
+			}
+		case action := <-d.actions:
+			if configuring != nil && action != "quit" {
+				d.notify("Cierra primero la ventana de configuración de Chrome. Al terminar, selecciona Reanudar conexión para compartir.")
+				continue
+			}
+			switch action {
+			case "quit":
+				stop()
+				sleep()
+				return
+			case "pair":
+				if d.current.Device != "" {
+					d.notify("Ya hay un equipo vinculado a " + d.current.Address + ". Desvincula primero para cambiar de servidor.")
+					continue
+				}
+				if l, ok := linkDialog(); ok {
+					d.current = l
+					start()
+				}
+			case "forget":
+				if d.current.Device == "" || !confirm("¿Desvincular este equipo y cerrar el navegador? El perfil se conserva. Revoca también el equipo en el gateway.") {
+					continue
+				}
+				stop()
+				sleep()
+				if err := forgetLink(); err != nil {
+					d.notify("No se pudo eliminar la credencial local.")
+					continue
+				}
+				d.current = link{}
+				status()
+			case "pause", "private", "setup":
+				if action == "setup" && worker != nil {
+					d.notify("Guarda tu trabajo y selecciona Dormir ahora antes de configurar Chrome.")
+					continue
+				}
+				if err := os.WriteFile(lock, []byte("paused"), 0600); err != nil {
+					d.notify("No se pudo guardar la pausa.")
+					continue
+				}
+				paused = true
+				busy := pending != ""
+				stop()
+				if action == "setup" {
+					// Native account setup has no automation worker or remote debugging.
+					cmd := d.setup()
+					if cmd == nil || cmd.Start() != nil {
+						status()
+						d.notify("Instala Google Chrome Stable. La conexión sigue pausada.")
+						continue
+					}
+					configuring = make(chan error, 1)
+					go func(done chan error) { done <- cmd.Wait() }(configuring)
+					status()
+					continue
+				}
+				// Do not let an interrupted action leak its response to a future session.
+				if busy || action == "pause" {
+					sleep()
+				}
+				if action == "private" {
+					timeout = nil
+					waiting = false
+					private = true
+					resetFiles(true)
+					if worker == nil {
+						if wake(call{Name: "browser_wake", Args: json.RawMessage("{}")}) != nil {
+							sleep()
+							d.notify("No se pudo abrir el navegador.")
+						}
+					}
+				}
+				status()
+			case "resume":
+				if !paused {
+					continue
+				}
+				if pending != "" {
+					continue
+				}
+				private = false
+				resetFiles(false)
+				if worker != nil {
+					timeout = time.After(d.idle)
+				}
+				if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
+					d.notify("No se pudo quitar la pausa.")
+					continue
+				}
+				paused = false
+				start()
+			case "sleep":
+				if pending != "" {
+					d.notify("Hay una acción en curso. Pausa para interrumpirla.")
+					continue
+				}
+				sleep()
+			}
+		case ev := <-network:
+			switch ev.action {
+			case "online":
+				online = ev.conn
+				status()
+			case "offline":
+				resetFiles(private)
+				online = nil
+				if pending != "" {
+					pending = ""
+					deadline = nil
+					sleep()
+				}
+				status()
+			case "revoked":
+				stop()
+				sleep()
+				if forgetLink() == nil {
+					d.current = link{}
+				}
+				status()
+				d.notify("El gateway rechazó el vínculo. Genera una invitación nueva.")
+			case "call":
+				req := ev.request
+				if ev.conn != online || online == nil {
+					continue
+				}
+				if pending != "" {
+					reply(req.ID, result("Device busy.", true))
+					continue
+				}
+				if worker == nil && req.Name != "browser_wake" {
+					if req.Name == "browser_status" || req.Name == "browser_release" {
+						reply(req.ID, result(map[string]any{"mode": "shared", "phase": "sleeping", "humanLock": false, "workflow": false, "actionsPaused": false, "pausedMs": 0}, false))
+					} else {
+						reply(req.ID, result("Browser sleeping. Call browser_wake, then browser_tabs.", true))
+					}
+					continue
+				}
+				id = req.ID
+				if req.Name == "browser_release" {
+					allowed = false
+				}
+				if req.Name == "browser_files" && !allowed {
+					held = req
+					pending = "permission"
+					approval = make(chan bool, 1)
+					deadline = time.After(28 * time.Second)
+					host := d.current.Address
+					go func(answer chan bool) {
+						answer <- d.approve("¿Permitir transferencias con " + host + " durante esta sesión? Podrá recibir descargas de Browser Bridge y adjuntar archivos de su carpeta de envíos a páginas web. El permiso termina al liberar, desconectar o dormir.")
+					}(approval)
+					continue
+				}
+				if err := wake(req); err != nil {
+					reply(id, result("Browser worker unavailable. Check installation.", true))
+					sleep()
+				}
+			}
+		case yes := <-approval:
+			approval = nil
+			deadline = nil
+			pending = ""
+			if !yes {
+				reply(id, result("Transfer permission denied.", true))
+				continue
+			}
+			allowed = true
+			if err := wake(held); err != nil {
+				reply(id, result("Transfer unavailable.", true))
+				sleep()
+			}
+			held = call{}
+		case msg := <-out:
+			if msg.from != worker {
+				continue
+			}
+			if msg.data == nil {
+				if pending != "" {
+					reply(id, result("Browser closed. Outcome unknown. Check browser_tabs.", true))
+				}
+				pending = ""
+				deadline = nil
+				sleep()
+				continue
+			}
+			var r struct{ IsError bool }
+			json.Unmarshal(msg.data, &r)
+			name := pending
+			pending = ""
+			deadline = nil
+			if private {
+				if r.IsError {
+					sleep()
+					d.notify("No se pudo abrir el navegador. Revisa Google Chrome Stable y el perfil dedicado.")
+				}
+				continue
+			}
+			reply(id, msg.data)
+			if !r.IsError {
+				switch name {
+				case "browser_request_human":
+					waiting = true
+					timeout = nil
+					go d.notify("Un agente solicita ayuda. Selecciona «Abrir en privado» antes de introducir información confidencial.")
+				case "browser_release":
+					waiting = false
+					timeout = time.After(d.released)
+				case "browser_status": // Status polling must not postpone sleep.
+				default:
+					if !waiting {
+						timeout = time.After(d.idle)
+					}
+				}
+			}
+			status()
+		case <-deadline:
+			if approval != nil {
+				approval = nil
+				deadline = nil
+				pending = ""
+				reply(id, result("Permission timed out.", true))
+				continue
+			}
+			reply(id, result("Browser timeout. Outcome unknown. Inspect tabs before retrying.", true))
+			deadline = nil
+			pending = ""
+			sleep()
+		case <-timeout:
+			if pending != "" {
+				timeout = time.After(time.Second)
+			} else {
+				sleep()
+			}
+		}
+	}
+}

@@ -1,0 +1,61 @@
+# Browser Bridge desktop pilot
+
+The tray is a native Go process. It keeps an outbound WSS connection while linked. The first explicit `browser_wake` launches the Node worker and a visible, dedicated browser profile over Playwright pipes. There is no inbound listener on the device. Run the desktop app as your regular account. Anyone controlling the gateway account can use shared tabs, including signed-in sessions and sites reachable from the device network. Use an isolated device or restrict browser network access if the LAN should be out of scope.
+
+## Install and link
+
+First [check the private WSS route from the device](device-network.md). Tailscale is optional. The tray requires a trusted TLS certificate even on a LAN.
+
+- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha3-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
+- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha3-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
+
+Quit the tray before upgrading. The dedicated Stable profile lives in `chrome-stable` under the app data directory. Existing Edge and Chromium profiles in `profile` remain separate. Set `ABB_DESKTOP_BROWSER=msedge` on Windows or `ABB_DESKTOP_BROWSER=chromium` on Linux in the tray process environment to use the legacy browser explicitly. No automatic fallback or profile copying occurs.
+
+For a [shared gateway](shared-gateway.md), sign in as the device owner with both client environment variables set. Shared transfers use identity-prefixed folders in that user’s state directory.
+
+In the [gateway](connected.md) owner's private shell with the correct `ABB_CONNECTED_DIR`, run the following using the actual private WSS endpoint.
+
+```sh
+node apps/gateway/index.js invite "Laptop" wss://bridge.example.org/device
+```
+
+Paste the entire invitation into **Vincular equipo**. Check the displayed server before confirming. Invitations expire in five minutes, on first use, replacement or gateway restart. Keep them out of chat and logs. The client stores the link with Windows DPAPI or Linux Secret Service. Each device needs its own invitation.
+
+Select the device through `browser_devices` and `browser_select_device`, check `browser_status`, then use `browser_wake` and `browser_tabs`. Refresh tab IDs after waking. The profile persists locally. Restoring individual tabs, downloads or unsaved forms is not guaranteed.
+
+## Chrome Sync
+
+Save any unfinished work, choose **Dormir ahora** and then **Configurar Chrome y Sync…** from the tray. This pauses agents and opens the dedicated profile directly in Chrome without Playwright or a debugging port. **Abrir en privado** is for taking over an existing automated session and can still trigger [Google sign-in restrictions](https://support.google.com/accounts/answer/7675428). [Sign in to Chrome](https://support.google.com/chrome/answer/185277) from its profile menu. Choose what to save to the account. A dedicated test account with only bookmarks enabled limits what becomes available to agents. Close the configuration window when finished. Access remains paused until you choose **Reanudar conexión**. Before sharing, close sensitive tabs. Do not send credentials or verification codes to an agent.
+
+To verify Sync, create a uniquely named bookmark in another Chrome signed into the same account and check it arrives here. Close setup, create a second unique bookmark on the other device, then wake the shared browser and check for the marker after the account reconnects. Check that the new marker arrives after restart. An existing bookmark or the absence of a startup flag alone cannot demonstrate account synchronization.
+
+## On-demand tabs
+
+On normal desktop sleep the worker saves the current HTTP(S) tab IDs, titles and full navigation URLs to `abb-tabs.json` inside the dedicated profile. Treat that file as private, including any query strings. Use a fresh tab startup policy in Chrome. Avoid configuring Chrome to restore its previous session or open additional startup pages independently.
+
+After `browser_wake`, Chrome may display an empty window. Use `browser_tabs` for the saved inventory. Entries marked `suspended: true` are metadata, not live tabs in the Chrome tab strip. Call `browser_resume` with one ID to load just that URL, or `browser_open` for a new page. The first operation can reuse the empty startup tab. Listing or inspecting a suspended ID does not navigate. Live tabs stay available until closed, discarded by Chrome or the next sleep.
+
+Restoration makes a new navigation. It does not replay form submissions or retain unsaved input, document state or tab history. Internal pages and blank tabs are excluded. The private session is not checkpointed during private sleep. Manually quitting the browser or a crash may leave the previous inventory. Website activity, extensions and Chrome Sync can still generate their own traffic.
+
+## Tray controls
+
+- **Abrir en privado** disconnects agents before handing over the dedicated browser. Use this before entering credentials. Direct input into shared windows does not automatically suspend agents. **Reanudar conexión** shares the browser again. Pausing persists across restarts.
+- **Pausar y cerrar navegador** disconnects and closes the workspace. **Dormir ahora** closes an idle browser while preserving the connection if shared. **Salir** exits the client.
+- **Iniciar al entrar en el sistema** toggles per-user login startup. Windows uses the Current User Run key. Arch writes an XDG autostart file on first launch.
+- **Desvincular** removes the local link. Also revoke the ID on the gateway. A software uninstall preserves the dedicated profile and may leave credentials if you did not unlink first.
+
+The worker closes after five minutes without tool activity, or one minute after `browser_release`. Status checks do not extend this timer. Private mode and pending human assistance keep the browser awake. A reconnect does not replay interrupted actions.
+
+## Files
+
+Session permission covers both directions for the active desktop browser, including agents using the same gateway and device. The first transfer request opens a local confirmation with a 28-second response window. A release, disconnect, private takeover or sleep ends permission. Finish transfers before releasing the browser.
+
+- `browser_downloads` lists browser downloads tracked during the current shared session. `browser_download` takes an ID and returns a unique local path under the gateway's `ABB_CONNECTED_DIR/downloads`. Only completed copies remain there. Browser-side temporary downloads expire with the workspace.
+- Stage regular files directly in `ABB_CONNECTED_DIR/uploads` on the gateway. `browser_uploads` lists eligible files. `browser_upload` takes a file name, tab ID and selector for an HTML file input. It attaches bytes without a separate form submission. A site may upload immediately when the field changes.
+- Each transfer is limited to 32 MiB and uses 128 KiB blocks. Paths, symlinks and hard-linked files are rejected for uploads. Avoid hidden files and special characters. Browser content and downloaded files are untrusted. The gateway owner manages retention.
+
+## Build and verify
+
+Use the root npm lockfile, Linux x64, Go 1.27.5, NSIS 3, Python 3, bsdtar with zstd and a verified Windows x64 Node 24 distribution. Point `NODE_WIN_DIR` at the directory with node.exe and LICENSE. Run `apps/desktop/build.sh` from the checkout. Outputs and checksums are in `work/desktop/dist`. No signing keys are used.
+
+Run `npm run test:desktop` on Linux with OpenSSL and CHROMIUM_PATH. It uses a disposable TLS endpoint, Go test harness with automated consent and accelerated timers, the real gateway MCP and Chromium. For an installed smoke, run the installed Node binary with `test/desktop-installed.mjs` from the installation directory. The smoke uses an empty temporary profile. Neither check proves interactive tray behavior or a real login cycle.

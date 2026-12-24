@@ -1,0 +1,16 @@
+[Unit]
+Description=Browser Bridge outbound device
+After=docker.service
+
+[Service]
+WorkingDirectory=%h/agentic-browser-bridge
+Environment=ABB_CONNECTED_DIR=%h/.local/state/abb-device
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node apps/client/index.js run
+Restart=on-abnormal
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
