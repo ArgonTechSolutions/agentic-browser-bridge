@@ -176,3 +176,44 @@ When `publicUrl` is set, `node apps/gateway/index.js invite Laptop` prints a
 complete private invitation. Explicit WSS addresses still override this
 default. The URL does not configure DNS, routing, certificate issuance or
 access policy. See [device networking](device-network.md) for verification.
+
+## Optional central authorization for OIDC
+
+An operator can add an `authorization` object to the shared gateway's private
+`auth.json`. Omit it for standalone OIDC. The token strategy does not use it.
+Keep the existing SSO restriction in place while testing `observe`. This mode
+logs the action and the proposed allow or deny and **does not enforce** a denial.
+Use `enforce` before opening the identity provider to a wider population.
+
+| Field | Value |
+| --- | --- |
+| `endpoint` | Trusted HTTPS decision URL, without redirects, query or fragment |
+| `mode` | `observe` or `enforce` |
+| `issuer` | Exact issuer used in the authorization service's identity directory |
+| `subjectClaim` | Omit for the same issuer. For different issuers, require an immutable signed custom claim such as `iam_subject` identifying the directory subject |
+| `credential` | Dedicated service bearer credential, 43–128 base64url characters, restricted to this application |
+
+Only trust a claim populated by the identity provider from a verified, immutable
+identity link. Never derive it from a user-editable profile field. The local
+registry remains keyed by the original OIDC issuer and subject. The service
+credential lets the gateway assert identities to the policy endpoint. Keep it
+out of CLI and desktop installations.
+
+The gateway POSTs JSON with `issuer`, `subject`, `action` and `resource` (the
+device ID or `self`). It expects HTTP 200 with boolean `allowed`, `reason`
+(`granted` for an allow), string `id` and `revision`, and `expires` in Unix
+milliseconds within five seconds. Synchronize clocks. In enforce mode a timeout
+(two seconds), invalid response or missing link blocks the operation.
+
+Grant `browser:login` for session issuance, `browser:list` for discovery and
+selection, `browser:pair` for invitation and redemption, and `browser:operate`
+for browser tools. The optional `browser:upload` and `browser:download` actions
+cover staging lists and each transfer step. Existing local consent still applies.
+The gateway checks ownership independently. Logout and revoking one's own
+device remain available with a valid session during policy outages.
+
+The gateway checks each command before dispatch and before returning results.
+While waiting it checks again every three seconds after the previous check
+finishes. A denial interrupts the connection. An operation already dispatched
+may have taken effect. Inspect state before retrying. No background policy
+queries run for idle devices.

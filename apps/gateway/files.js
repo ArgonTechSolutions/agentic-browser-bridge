@@ -15,7 +15,7 @@ export const fileTools=[
   properties:Object.fromEntries(Object.entries(fields).map(([key,type])=>[key,{type}])),required:Object.keys(fields)}}));
 
 export async function folder(name) {
-  const {owner} = shared ? await request('identity') : {};
+  const {owner} = shared ? await request('identity',{name}) : {};
   if (shared && !/^[0-9a-f]{64}$/.test(owner)) throw Error('Missing account identity.');
   const dir=join(stateDir(),shared ? owner+'-'+name : name);
   await mkdir(dir,{mode:0o700,recursive:true});

@@ -1,3 +1,4 @@
+import {policyClient} from './authorization.js';
 import {createHash, randomBytes} from 'node:crypto';
 import {createRemoteJWKSet, jwtVerify} from 'jose';
 
@@ -16,6 +17,7 @@ function https(value) {
 // Only the operator configures endpoints. The client never supplies an issuer,
 // subject, ID token or token endpoint to the gateway.
 export function sharedAuth(config) {
+  const policy = policyClient(config);
   const sessions = new Map();
   let start, poll;
   if (config.strategy === 'tokens') {
@@ -73,9 +75,11 @@ export function sharedAuth(config) {
       if (typeof payload.sub !== 'string' || !payload.sub ||
           (payload.azp !== undefined && payload.azp !== clientId) ||
           (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== clientId)) denied();
+      const check = policy?.(payload);
+      await check?.('login');
       const credential = secret();
       const until = Date.now()+8*3600_000;
-      sessions.set(digest(credential), {owner:identity('oidc',issuer,payload.sub), until});
+      sessions.set(digest(credential), {owner:identity('oidc',issuer,payload.sub), until, check});
       return {credential, until};
     };
   } else invalid();
@@ -92,6 +96,10 @@ export function sharedAuth(config) {
       sessions.delete(hash);
       return {reply:{signedOut:true}};
     }
-    return {owner:session.owner};
+    const check = session.check && (async (...args) => {
+      await session.check(...args);
+      if (sessions.get(hash) !== session || Date.now() >= session.until) denied();
+    });
+    return {owner:session.owner, check};
   };
 }

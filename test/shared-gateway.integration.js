@@ -139,6 +139,11 @@ test('OIDC login via private terminal, issuer validation, logout and session iso
   await exec('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
     '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert]);
   env.NODE_EXTRA_CA_CERTS=cert;
+  const external = process.env.ABB_TEST_POLICY;
+  if (external) await writeFile(cert,await readFile(process.env.ABB_TEST_CA),{flag:'a'});
+  const identities = {first:process.env.ABB_TEST_ONE ?? 'one', second:process.env.ABB_TEST_TWO ?? 'two'};
+  const authority = process.env.ABB_TEST_ISSUER ?? 'https://identity.example.org';
+  let operations=0, blocked=false;
   const {privateKey,publicKey}=await generateKeyPair('RS256');
   const jwk=await exportJWK(publicKey);
   let subject='first',bad='',polls=0;
@@ -147,6 +152,16 @@ test('OIDC login via private terminal, issuer validation, logout and session iso
     if(req.url==='/keys') return res.end(JSON.stringify({keys:[{...jwk,kid:'test'}]}));
     let body='';
     for await (const chunk of req) body+=chunk;
+    if (req.url==='/decide') {
+      assert.equal(req.headers.authorization,'Bearer '+'a'.repeat(43));
+      const query=JSON.parse(body);
+      assert.equal(query.issuer,authority);
+      assert.ok(Object.values(identities).includes(query.subject));
+      const allowed = query.action==='browser:operate' ? !blocked && ++operations!==3 :
+        ['browser:login','browser:list','browser:pair'].includes(query.action);
+      return res.end(JSON.stringify({allowed,id:'decision',revision:'1',
+        reason:allowed?'granted':'no_grant',expires:Date.now()+3000}));
+    }
     const fields=new URLSearchParams(body);
     assert.equal(fields.get('client_id'),'abb');
     if(req.url==='/device') {
@@ -157,7 +172,7 @@ test('OIDC login via private terminal, issuer validation, logout and session iso
     assert.equal(req.url,'/token');
     assert.equal(fields.get('device_code'),'fixture');
     if(++polls===1) return res.writeHead(400).end(JSON.stringify({error:'authorization_pending'}));
-    const id_token=await new SignJWT({email:'same@example.org'}).setProtectedHeader({alg:'RS256',kid:'test'})
+    const id_token=await new SignJWT({email:'same@example.org',iam_subject:bad==='link'?undefined:identities[subject]}).setProtectedHeader({alg:'RS256',kid:'test'})
       .setSubject(subject).setAudience(bad==='aud'?'other':'abb').setIssuer(bad==='iss'?issuer+'/other':issuer)
       .setIssuedAt().setExpirationTime(bad==='exp'?'0s':'1m').sign(privateKey);
     res.end(JSON.stringify({id_token}));
@@ -166,7 +181,9 @@ test('OIDC login via private terminal, issuer validation, logout and session iso
   await once(provider,'listening');
   t.after(()=>provider.close());
   const issuer='https://127.0.0.1:'+provider.address().port;
-  await serve({strategy:'oidc',issuer,clientId:'abb',jwksUri:issuer+'/keys',
+  const {port}=await serve({strategy:'oidc',issuer,clientId:'abb',jwksUri:issuer+'/keys',
+    authorization:{endpoint:external ?? issuer+'/decide',mode:'enforce',issuer:authority,
+      subjectClaim:'iam_subject',credential:'a'.repeat(43)},
     deviceEndpoint:issuer+'/device',tokenEndpoint:issuer+'/token'});
   const one=await user('one'),two=await user('two');
   const login=async vars=>{
@@ -180,14 +197,53 @@ test('OIDC login via private terminal, issuer validation, logout and session iso
   };
   const a=await login(one);
   assert.deepEqual(await cli(one,'devices'),[]);
+  const invite=await cli(one,'invite','Test');
+  async function handshake(msg) {
+    const ws=new WebSocket('ws://127.0.0.1:'+port+'/device');
+    t.after(()=>ws.terminate());
+    await once(ws,'open');
+    ws.send(JSON.stringify(msg));
+    const [data]=await once(ws,'message');
+    return [ws,JSON.parse(data)];
+  }
+  const [,record]=await handshake({type:'pair',code:invite.code});
+  const [device]=await handshake({...record,type:'connect'});
+  let delivered=0;
+  device.on('message',buf=>{
+    const {id,name}=JSON.parse(buf);
+    assert.equal(name,'browser_status');
+    delivered++;
+    if (delivered===3) { blocked=true; return; }
+    device.send(JSON.stringify({id,result:{content:[{type:'text',text:'ok'}]}}));
+  });
+  const client=new Client({name:'policy-test',version:'1'});
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[gateway,'mcp'],
+    env:{...one,ABB_DEVICE_ID:record.device}}));
+  t.after(()=>client.close());
+  const run=async name=>client.callTool({name,arguments:{}});
+  assert.equal((await run('browser_status')).content[0].text,'ok');
+  assert.equal((await run('browser_status')).isError,true);
+  assert.equal(delivered,1);
+  assert.equal((await run('browser_status')).content[0].text,'ok');
+  assert.equal((await run('browser_downloads')).isError,true);
+  assert.equal((await run('browser_uploads')).isError,true);
+  assert.equal(delivered,2);
+  if (!external) {
+    const closed=once(device,'close');
+    assert.equal((await run('browser_status')).isError,true);
+    await closed;
+    assert.equal(delivered,3);
+  }
   subject='second';
   const b=await login(two);
   const owner=async c=>(await post('/identity',c))[1].owner;
   assert.notEqual(await owner(a),await owner(b));
+  assert.deepEqual(await cli(two,'devices'),[]);
+  assert.equal((await post('/call',b,{device:record.device,name:'browser_status',args:{}}))[0],400);
   await exec(process.execPath,[gateway,'logout'],{env:one});
   assert.equal((await post('/devices',a))[0],401);
   assert.equal((await post('/devices',b))[0],200);
-  for(bad of ['iss','aud','exp']){
+  for(bad of ['iss','aud','exp','link']){
     const [,flow]=await post('/login');
     assert.ok(flow.ticket);
     await new Promise(resolve=>setTimeout(resolve,1100));
@@ -225,4 +281,31 @@ test('configured endpoint, proxy isolation and direct TLS', {timeout:20000},asyn
   await once(ws,'open');
   ws.send(JSON.stringify({type:'pair',code}));
   assert.equal(JSON.parse((await once(ws,'message'))[0]).type,'paired');
+});
+
+test('policy adapter rejects unsafe configuration and fails closed without caching',async t=>{
+  const {policyClient}=await import('../apps/gateway/authorization.js');
+  const issuer='https://identity.example.org';
+  const authorization={issuer,mode:'enforce',credential:'a'.repeat(43),endpoint:'https://policy.example.org/decide'};
+  const config={strategy:'oidc',issuer,authorization};
+  assert.equal(policyClient({strategy:'oidc'}),undefined);
+  for (const patch of [{mode:'invalid'},{issuer:'https://other.example.org'},
+      {endpoint:'http://policy.example.org'},{credential:''},{subjectClaim:'email'}])
+    assert.throws(()=>policyClient({...config,authorization:{...authorization,...patch}}));
+  assert.throws(()=>policyClient({...config,strategy:'tokens'}));
+  let reply;
+  t.mock.method(globalThis,'fetch',async()=>{
+    if (!reply) throw Error('offline');
+    return Response.json(reply);
+  });
+  const check=policyClient(config)({sub:'first'});
+  const allow=()=>({id:'1',revision:'2',allowed:true,reason:'granted',expires:Date.now()+3000});
+  reply=allow();
+  await check('operate');
+  for (reply of [undefined,{}, {...allow(),expires:Date.now()-1}, {...allow(),allowed:false}])
+    await assert.rejects(check('operate'),/not authorized/);
+  reply=allow();
+  await check('operate');
+  reply=undefined;
+  await policyClient({...config,authorization:{...authorization,mode:'observe'}})({sub:'first'})('list');
 });

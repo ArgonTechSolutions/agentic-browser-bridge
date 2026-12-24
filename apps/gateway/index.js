@@ -47,7 +47,7 @@ async function serve(override, multi) {
       if (online.get(id) === ws) online.delete(id);
       ws.pending?.finish(Error(uncertain));
     });
-    ws.on('message', (buf, binary) => {
+    ws.on('message', async (buf, binary) => {
       try {
         if (binary || (!id && buf.length > 1024)) return ws.terminate();
         const msg = JSON.parse(buf);
@@ -57,6 +57,11 @@ async function serve(override, multi) {
           const key = typeof msg.code === 'string' ? digest(msg.code) : null;
           const invite = invitations.get(key);
           if (msg.type === 'pair' && invite && Date.now() < invite.until) {
+            if (invite.check) {
+              try { await invite.check('pair'); } catch { return ws.close(4003); }
+              if (invitations.get(key) !== invite || Date.now() >= invite.until || ws.readyState !== ws.OPEN)
+                return ws.close(4003);
+            }
             const token = secret();
             const device = randomUUID();
             const record = {name:invite.name, hash:digest(token)};
@@ -89,20 +94,24 @@ async function serve(override, multi) {
   }, 15000);
   heartbeat.unref();
 
-  async function handle(path, {name, device, args}, res, owner) {
+  async function handle(path, {name, device, args}, res, owner, check) {
     switch (path) {
-      case '/identity': return {owner};
+      case '/identity':
+        await check?.(name === 'uploads' ? 'upload' : name === 'downloads' ? 'download' : 'login');
+        return {owner};
       case '/invite': {
+        await check?.('pair');
         if (typeof name !== 'string' || !/^[\p{L}\p{N} ._-]{1,48}$/u.test(name) || !name.trim())
           throw Error('Provide a device name (1–48 letters, digits, spaces, . _ -).');
         const code = randomBytes(16).toString('base64url');
         for (const [key, previous] of invitations)
           if (previous.owner === owner || previous.until <= Date.now()) invitations.delete(key);
-        const invite = {owner, name, until:Date.now()+300000};
+        const invite = {owner, name, check, until:Date.now()+300000};
         invitations.set(digest(code), invite);
         return {code, name, expires:invite.until, url};
       }
       case '/devices':
+        await check?.('list');
         return [...devices].filter(([id]) => belongs(id,owner)).map(([device, {name}]) => ({device, name, online:online.has(device)}));
       case '/revoke': {
         if (!belongs(device,owner)) throw Error('Unknown device.');
@@ -117,17 +126,34 @@ async function serve(override, multi) {
       case '/call': {
         if (multi && !belongs(device,owner)) throw Error('Unknown device.');
         if (name !== 'browser_files') validateArgs(name, args);
+        let action = 'operate';
+        if (name === 'browser_files') {
+          if (['list','info','read'].includes(args?.op)) action = 'download';
+          else if (['begin','write','attach'].includes(args?.op)) action = 'upload';
+          else throw Error('Unknown file operation.');
+        }
+        if (check) {
+          await check(action,device);
+          if (!belongs(device,owner) || res.destroyed) throw Error('Request cancelled.');
+        }
         const ws = online.get(device);
         if (!ws || ws.readyState !== ws.OPEN) throw Error('Device offline. Check browser_devices.');
         if (ws.pending) throw Error('Device busy.');
-        return new Promise((resolve, reject) => {
+        const result = await new Promise((resolve, reject) => {
           const id = randomUUID();
           const cancel = () => {
             finish(Error(uncertain));
             ws.terminate();
           };
           const timer = setTimeout(cancel, name === 'browser_wake' ? 75000 : 40000);
+          async function recheck() {
+            try { await check(action,device); }
+            catch { if (ws.pending?.id === id) cancel(); return; }
+            if (ws.pending?.id === id) review = setTimeout(recheck,3000);
+          }
+          let review = check && setTimeout(recheck,3000);
           function finish(error, result) {
+            clearTimeout(review);
             clearTimeout(timer);
             res.off('close', cancel);
             ws.pending = undefined;
@@ -138,6 +164,11 @@ async function serve(override, multi) {
           res.once('close', cancel);
           ws.send(JSON.stringify({id, name, args}), error => { if (error) ws.terminate(); });
         });
+        if (check) {
+          try { await check(action,device); }
+          catch { throw Error(uncertain); }
+        }
+        return result;
       }
       default: throw Error('Unknown operation.');
     }
@@ -154,18 +185,19 @@ async function serve(override, multi) {
       }
       if (res.destroyed) return;
       const body = JSON.parse(Buffer.concat(chunks));
-      let owner;
+      let owner, check;
       if (auth) {
         try {
           const result = await auth(req.url, req.headers.authorization, body);
           if (result.reply) return res.end(JSON.stringify(result.reply));
           owner = result.owner;
+          check = result.check;
         } catch {
           return res.writeHead(401).end(JSON.stringify({error:'Authentication failed. Check login or provider settings.'}));
         }
       }
       if (res.destroyed) return;
-      res.end(JSON.stringify(await handle(req.url, body, res, owner)));
+      res.end(JSON.stringify(await handle(req.url, body, res, owner, check)));
     } catch (err) { res.writeHead(400).end(JSON.stringify({error:err.message})); }
   });
   try {
