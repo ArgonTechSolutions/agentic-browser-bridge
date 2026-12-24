@@ -77,6 +77,7 @@ func (p *pool) send(d *desktop, ev event) error {
 	s := &slot{key: key, index: free + 1, events: make(chan event, 1), actions: make(chan string, 8), done: make(chan struct{})}
 	p.slots[free] = s
 	child := *d
+	child.upgrades = nil
 	child.dir = dir
 	child.child = s
 	child.conn = ev.conn

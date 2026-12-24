@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/energye/systray"
@@ -72,13 +73,26 @@ func linkDialog() (link, bool) {
 
 func main() {
 	dir := dataDir()
-	if os.MkdirAll(dir, 0700) != nil || !singleInstance(dir) {
+	root := filepath.Join(dir, "versions")
+	if os.MkdirAll(root, 0700) != nil {
 		return
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		return
 	}
+	if len(os.Args) < 3 || os.Args[1] != "--tray" {
+		if singleInstance(root) {
+			supervise(root, exe, os.Args[1:])
+		}
+		return
+	}
+	marker := os.Args[2]
+	if filepath.Dir(filepath.Dir(marker)) != root || filepath.Base(marker) != ".ready" || !singleInstance(dir) {
+		return
+	}
+	os.Args = append(os.Args[:1], os.Args[3:]...)
+	var restarting atomic.Bool
 	base := filepath.Dir(exe)
 	startup := len(os.Args) > 1 && os.Args[1] == "--startup"
 	if !trayAvailable(startup) {
@@ -184,10 +198,11 @@ func main() {
 				auto.Uncheck()
 			}
 		})
-		updateMenu(dir)
+		upgrades := make(chan int)
+		updateMenu(dir, upgrades)
 		add("Desvincular…", "forget")
 		add("Salir", "quit")
-		d := desktop{dir: dir, current: l, roster: roster, view: func(index int, s string) { states[index].SetTitle(s) }, update: func(s string) { state.SetTitle(s); states[0].SetTitle(s) }, notify: notify, approve: confirm, actions: actions, idle: 5 * time.Minute, released: time.Minute,
+		d := desktop{upgrades: upgrades, restart: func() { restarting.Store(true) }, dir: dir, current: l, roster: roster, view: func(index int, s string) { states[index].SetTitle(s) }, update: func(s string) { state.SetTitle(s); states[0].SetTitle(s) }, notify: notify, approve: confirm, actions: actions, idle: 5 * time.Minute, released: time.Minute,
 			setup: func() *exec.Cmd { return setupChrome(filepath.Join(dir, "chrome-stable")) },
 			command: func(dir string) *exec.Cmd {
 				profile := "profile"
@@ -199,6 +214,14 @@ func main() {
 		if l.Device == "" {
 			actions <- "pair"
 		}
+		signal, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil || signal.Close() != nil {
+			systray.Quit()
+			return
+		}
 		go func() { d.run(); systray.Quit() }()
 	}, func() {})
+	if restarting.Load() {
+		os.Exit(restartForUpdate)
+	}
 }

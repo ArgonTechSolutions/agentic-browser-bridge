@@ -12,6 +12,8 @@ import (
 )
 
 type desktop struct {
+	upgrades       <-chan int
+	restart        func()
 	child          *slot
 	conn           *session
 	view           func(int, string)
@@ -158,9 +160,19 @@ func (d *desktop) run() {
 		}
 	}
 	var id string
+	var retry <-chan time.Time
 	start()
 	for {
 		select {
+		case <-retry:
+			retry = nil
+		case n := <-upgradeWhenIdle(d.upgrades, &children, worker == nil && pending == "" && configuring == nil && !private && !waiting && !recording && approval == nil, &retry):
+			if writeVersion(filepath.Join(d.dir, "versions"), "pending", n) == nil {
+				stop()
+				d.restart()
+				return
+			}
+			d.update("Error al activar la actualización")
 		case err := <-configuring:
 			configuring = nil
 			status()

@@ -6,15 +6,38 @@ The tray is a native Go process. It keeps an outbound WSS connection while linke
 
 First [check the private WSS route from the device](device-network.md). Tailscale is optional. The tray requires a trusted TLS certificate even on a LAN.
 
-- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha8-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
-- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha8-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
+- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha9-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
+- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha9-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Verify the initial installer against an independently trusted SHA-256 or the signed manifest. Ed25519 covers the release manifest. Windows Authenticode and pacman package signatures remain separate.
 
 Use **Actualizaciones → Buscar en GitHub** in the tray to check the public
 [desktop releases](https://github.com/ArgonTechSolutions/agentic-browser-bridge/releases).
 **Consultar a diario** is optional and checks on startup and every 24 hours.
 The app queries GitHub directly without a token or device details. The check
 looks for a matching desktop package and checksum file among the 30 latest
-releases. It opens the release page on request. Installation remains manual.
+releases. It opens the release page on request. Alpha8 users must install
+alpha9 manually once. **Instalar automáticamente en reposo** independently
+opts into daily checks and signed updates, including desktop prereleases.
+Turn it off to cancel a queued update. Disable both preferences to stop polling.
+
+The launcher stays under pacman ownership in /opt on Arch and in the per-user
+Programs directory on Windows. The installed package version describes that
+launcher. Read the active version in the tray. Runtime archives live under
+`~/.local/share/browser-bridge/versions` or
+`%LOCALAPPDATA%\Argon\BrowserBridge\versions`. Updates require no elevated
+helper. The launcher verifies and extracts the selected archive on each start.
+It waits for all workers and secondary instances to close, including any human
+handoff, recording or setup, before restarting the tray. A paused connection
+stays paused. The new tray has 90 seconds to signal initialization. If it fails,
+the launcher retries the previous version and skips the failed version on
+future checks. This check does not establish gateway connectivity.
+
+The release key is pinned in the installed launcher. A new key requires a
+manually verified launcher replacement. A missing or corrupt active archive
+falls back to the bundled version. Expiry blocks new installs, while an admitted
+release can start offline. Local metadata tracks the highest attempted version.
+This protects against stale releases from the network, assuming trusted local
+storage and clock. For recovery, quit the tray, disable automatic installation
+and move only the versions directory aside. Keep credentials and profiles intact.
 
 Quit the tray before upgrading. The dedicated Stable profile lives in `chrome-stable` under the app data directory. Existing Edge and Chromium profiles in `profile` remain separate. Set `ABB_DESKTOP_BROWSER=msedge` on Windows or `ABB_DESKTOP_BROWSER=chromium` on Linux in the tray process environment to use the legacy browser explicitly. No automatic fallback or profile copying occurs.
 
@@ -63,7 +86,21 @@ Session permission covers both directions for the active desktop browser, includ
 
 ## Build and verify
 
-Use the root npm lockfile, Linux x64, Go 1.27.5, NSIS 3, Python 3, bsdtar with zstd and a verified Windows x64 Node 24 distribution. Point `NODE_WIN_DIR` at the directory with node.exe and LICENSE. Run `apps/desktop/build.sh` from the checkout. Outputs and checksums are in `work/desktop/dist-alpha8`. No signing keys are used.
+Use the root npm lockfile, Linux x64, Go 1.27.5, NSIS 3, Python 3, bsdtar with zstd and a verified Windows x64 Node 24 distribution. Point `NODE_WIN_DIR` at the directory with node.exe and LICENSE. Run `apps/desktop/build.sh` from the checkout. Outputs and checksums are in `work/desktop/dist-alpha9`. Building embeds only `apps/desktop/release.pub`. Verify both installer and ZIP
+digests against the generated manifest before signing. Keep the encrypted
+private key on the signing workstation, outside the checkout and CI. Review the
+product, tag, expiry (90 days) and all four digests on that workstation. Sign
+the exact file without reformatting it, then verify with a trusted public key.
+
+```sh
+openssl pkeyutl -sign -rawin -inkey "$RELEASE_PRIVATE_KEY_PATH" -in manifest.json -out manifest.sig
+openssl pkeyutl -verify -pubin -inkey "$RELEASE_PUBLIC_KEY_PATH" -rawin -in manifest.json -sigfile manifest.sig
+```
+
+Publish the two installers, both desktop ZIPs, SHA256SUMS, manifest.json and
+manifest.sig together under the exact desktop tag. SHA256SUMS supports older
+clients and is informational. Verify the signed manifest and compare its digest
+for the desired artifact with the local file before first use.
 
 Run `npm run test:desktop` on Linux with OpenSSL and CHROMIUM_PATH. It uses a disposable TLS endpoint, Go test harness with automated consent and accelerated timers, the real gateway MCP and Chromium. For an installed smoke, run the installed Node binary with `test/desktop-installed.mjs` from the installation directory. The smoke uses an empty temporary profile. Neither check proves interactive tray behavior or a real login cycle.
 

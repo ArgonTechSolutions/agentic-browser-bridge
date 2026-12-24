@@ -15,7 +15,11 @@ import (
 
 func dataDir() string { return filepath.Join(os.Getenv("LOCALAPPDATA"), "Argon", "BrowserBridge") }
 func singleInstance(dir string) bool {
-	name, _ := windows.UTF16PtrFromString("Local\\ArgonBrowserBridge")
+	id := "Local\\ArgonBrowserBridge"
+	if dir != dataDir() {
+		id += "Launcher"
+	}
+	name, _ := windows.UTF16PtrFromString(id)
 	_, err := windows.CreateMutex(nil, false, name)
 	return err == nil
 }
@@ -138,10 +142,7 @@ func setAuto(on bool) error {
 	if !on {
 		return k.DeleteValue("ArgonBrowserBridge")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
+	exe := filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "BrowserBridge", "BrowserBridge.exe")
 	return k.SetStringValue("ArgonBrowserBridge", `"`+exe+`" --startup`)
 }
 

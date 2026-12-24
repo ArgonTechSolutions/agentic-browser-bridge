@@ -16,7 +16,7 @@ import (
 	"github.com/energye/systray"
 )
 
-const desktopAlpha = 8
+const desktopAlpha = 9
 const repo = "ArgonTechSolutions/agentic-browser-bridge"
 const desktopTag = "desktop-v0.1.0-alpha."
 
@@ -30,7 +30,7 @@ type release struct {
 }
 
 // Desktop previews share a repository with independent container releases.
-// Construct links locally. Never execute downloaded assets or API-supplied URLs.
+// Construct links locally. Ignore API-supplied URLs. Installation requires separate signature verification.
 func newestDesktop(r io.Reader, platform string) (int, error) {
 	var list []release
 	if err := json.NewDecoder(io.LimitReader(r, 4<<20)).Decode(&list); err != nil {
@@ -86,7 +86,7 @@ func checkDesktop() (int, error) {
 	return newestDesktop(res.Body, runtime.GOOS)
 }
 
-func updateMenu(dir string) {
+func updateMenu(dir string, upgrades chan<- int) {
 	label := fmt.Sprintf("Actualizaciones · alpha%d", desktopAlpha)
 	menu := systray.AddMenuItem(label, "")
 	check := menu.AddSubMenuItem("Buscar en GitHub", "")
@@ -94,6 +94,15 @@ func updateMenu(dir string) {
 	pref := filepath.Join(dir, "check-updates")
 	_, err := os.Stat(pref)
 	auto := menu.AddSubMenuItemCheckbox("Consultar a diario", "", err == nil)
+	root := filepath.Join(dir, "versions")
+	installPref := filepath.Join(dir, "automatic-updates")
+	_, e := os.Stat(installPref)
+	installing := e == nil && releaseKey() != nil
+	install := menu.AddSubMenuItemCheckbox("Instalar automáticamente en reposo", "", installing)
+	if releaseKey() == nil {
+		install.SetTitle("Compilación sin clave de actualización")
+		install.Disable()
+	}
 	actions := make(chan string, 4)
 	bind := func(item *systray.MenuItem, action string) {
 		item.Click(func() {
@@ -106,12 +115,13 @@ func updateMenu(dir string) {
 	bind(check, "check")
 	bind(open, "open")
 	bind(auto, "toggle")
+	bind(install, "install")
 	go func() {
 		enabled := err == nil
 		latest := 0
 		timer := time.NewTicker(24 * time.Hour)
 		defer timer.Stop()
-		if enabled {
+		if enabled || installing {
 			select {
 			case actions <- "check":
 			default:
@@ -119,10 +129,27 @@ func updateMenu(dir string) {
 		}
 		result := make(chan int, 1)
 		busy := false
+		staged := make(chan int, 1)
+		var activate chan<- int
+		var candidate int
+		downloading := false
 		for {
 			select {
+			case n := <-staged:
+				downloading = false
+				if installing {
+					if n == 0 {
+						install.SetTitle("Error de verificación o descarga · reintentar al buscar")
+					} else {
+						candidate = n
+						activate = upgrades
+						install.SetTitle(fmt.Sprintf("alpha%d verificada · esperando reposo", n))
+					}
+				}
+			case activate <- candidate:
+				activate = nil
 			case <-timer.C:
-				if enabled {
+				if enabled || installing {
 					select {
 					case actions <- "check":
 					default:
@@ -130,6 +157,23 @@ func updateMenu(dir string) {
 				}
 			case action := <-actions:
 				switch action {
+				case "install":
+					if installing {
+						if err := os.Remove(installPref); err != nil && !os.IsNotExist(err) {
+							continue
+						}
+						installing = false
+						activate = nil
+						install.Uncheck()
+						install.SetTitle("Instalar automáticamente en reposo")
+					} else if releaseKey() != nil && os.WriteFile(installPref, []byte("daily"), 0600) == nil {
+						installing = true
+						install.Check()
+						select {
+						case actions <- "check":
+						default:
+						}
+					}
 				case "toggle":
 					if enabled {
 						if e := os.Remove(pref); e != nil && !os.IsNotExist(e) {
@@ -182,6 +226,21 @@ func updateMenu(dir string) {
 					menu.SetTitle(fmt.Sprintf("Nueva versión · alpha%d", n))
 					open.SetTitle(fmt.Sprintf("Descargar alpha%d en GitHub", n))
 					check.SetTitle("Volver a buscar")
+					if installing && !downloading && activate == nil {
+						if n <= readVersion(root, "highest") {
+							install.SetTitle("Versión descartada · esperando otra publicación")
+							continue
+						}
+						downloading = true
+						install.SetTitle("Descargando y verificando…")
+						go func() {
+							if stage(root, n, releaseKey(), download) != nil {
+								staged <- 0
+							} else {
+								staged <- n
+							}
+						}()
+					}
 				} else {
 					menu.SetTitle(label)
 					open.SetTitle("Ver versiones en GitHub")

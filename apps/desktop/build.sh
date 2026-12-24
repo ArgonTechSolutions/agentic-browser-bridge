@@ -6,7 +6,10 @@ root=$(realpath ../..)
 alpha=$(awk '$1=="const" && $2=="desktopAlpha" {print $4}' updates.go)
 [[ "$alpha" =~ ^[1-9][0-9]*$ ]]
 out="$root/work/desktop/dist-alpha$alpha"
+key=$(openssl pkey -pubin -in release.pub -outform DER | od -An -v -tx1 | tr -d ' \n')
+[[ "$key" =~ ^302a300506032b6570032100[0-9a-f]{64}$ ]] || exit 1
 mkdir -p "$out"
+rm -f "$out/manifest.sig"
 build=$(mktemp -d "$root/work/desktop/build.XXXXXX")
 trap 'rm -rf -- "$build"' EXIT
 export CGO_ENABLED=0 GOARCH=amd64
@@ -32,6 +35,17 @@ for dir in "$linux" "$win"; do
 done
 cp "$NODE_WIN_DIR/node.exe" "$win/"
 cp "$NODE_WIN_DIR/LICENSE" "$win/licenses/node.txt"
+python3 - "$out" "$win" "$linux" <<'PYZIP'
+import pathlib, sys, zipfile
+out, win, linux = map(pathlib.Path,sys.argv[1:])
+for platform, root in [('windows',win),('linux',linux)]:
+    with zipfile.ZipFile(out/f'desktop-{platform}-amd64.zip','w',zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(root.rglob('*')):
+            if path.is_symlink():
+                raise ValueError(path)
+            if path.is_file():
+                z.write(path,path.relative_to(root))
+PYZIP
 sed "s/@VERSION@/0.1.0-alpha.$alpha/g" windows.nsi > "$build/windows.nsi"
 cd "$build"
 python3 - <<'PY'
@@ -79,5 +93,15 @@ INFO
 bsdtar --uid 0 --gid 0 --uname root --gname root -c --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256' .PKGINFO opt usr | gzip -n > .MTREE
 bsdtar --uid 0 --gid 0 --uname root --gname root --zstd -cf "$out/browser-bridge-0.1.0alpha${alpha}-1-x86_64.pkg.tar.zst" .PKGINFO .MTREE opt usr
 cd "$out"
-sha256sum BrowserBridge-Setup-alpha${alpha}-x64.exe browser-bridge-0.1.0alpha${alpha}-1-x86_64.pkg.tar.zst > SHA256SUMS
+sha256sum BrowserBridge-Setup-alpha${alpha}-x64.exe browser-bridge-0.1.0alpha${alpha}-1-x86_64.pkg.tar.zst desktop-{windows,linux}-amd64.zip > SHA256SUMS
+python3 - "$alpha" <<'PYMAN'
+import json, pathlib, sys, time
+files = {}
+for line in pathlib.Path('SHA256SUMS').read_text().splitlines():
+    digest, name = line.split()
+    files[name] = dict(size=pathlib.Path(name).stat().st_size, sha256=digest)
+manifest = dict(schema=1, product='ArgonTechSolutions/agentic-browser-bridge',
+                tag='desktop-v0.1.0-alpha.' + sys.argv[1], expires=int(time.time())+90*86400, files=files)
+pathlib.Path('manifest.json').write_text(json.dumps(manifest, sort_keys=True, indent=2)+'\n')
+PYMAN
 cat SHA256SUMS
