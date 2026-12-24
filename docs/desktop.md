@@ -6,8 +6,15 @@ The tray is a native Go process. It keeps an outbound WSS connection while linke
 
 First [check the private WSS route from the device](device-network.md). Tailscale is optional. The tray requires a trusted TLS certificate even on a LAN.
 
-- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha7-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
-- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha7-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
+- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha8-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
+- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha8-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
+
+Use **Actualizaciones → Buscar en GitHub** in the tray to check the public
+[desktop releases](https://github.com/ArgonTechSolutions/agentic-browser-bridge/releases).
+**Consultar a diario** is optional and checks on startup and every 24 hours.
+The app queries GitHub directly without a token or device details. The check
+looks for a matching desktop package and checksum file among the 30 latest
+releases. It opens the release page on request. Installation remains manual.
 
 Quit the tray before upgrading. The dedicated Stable profile lives in `chrome-stable` under the app data directory. Existing Edge and Chromium profiles in `profile` remain separate. Set `ABB_DESKTOP_BROWSER=msedge` on Windows or `ABB_DESKTOP_BROWSER=chromium` on Linux in the tray process environment to use the legacy browser explicitly. No automatic fallback or profile copying occurs.
 
@@ -56,7 +63,7 @@ Session permission covers both directions for the active desktop browser, includ
 
 ## Build and verify
 
-Use the root npm lockfile, Linux x64, Go 1.27.5, NSIS 3, Python 3, bsdtar with zstd and a verified Windows x64 Node 24 distribution. Point `NODE_WIN_DIR` at the directory with node.exe and LICENSE. Run `apps/desktop/build.sh` from the checkout. Outputs and checksums are in `work/desktop/dist`. No signing keys are used.
+Use the root npm lockfile, Linux x64, Go 1.27.5, NSIS 3, Python 3, bsdtar with zstd and a verified Windows x64 Node 24 distribution. Point `NODE_WIN_DIR` at the directory with node.exe and LICENSE. Run `apps/desktop/build.sh` from the checkout. Outputs and checksums are in `work/desktop/dist-alpha8`. No signing keys are used.
 
 Run `npm run test:desktop` on Linux with OpenSSL and CHROMIUM_PATH. It uses a disposable TLS endpoint, Go test harness with automated consent and accelerated timers, the real gateway MCP and Chromium. For an installed smoke, run the installed Node binary with `test/desktop-installed.mjs` from the installation directory. The smoke uses an empty temporary profile. Neither check proves interactive tray behavior or a real login cycle.
 

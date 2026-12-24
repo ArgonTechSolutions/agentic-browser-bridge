@@ -15,6 +15,7 @@ Section
   CreateShortcut "$SMPROGRAMS\Browser Bridge.lnk" "$INSTDIR\BrowserBridge.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ArgonBrowserBridge" '"$INSTDIR\BrowserBridge.exe" --startup'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ArgonBrowserBridge" "DisplayName" "Browser Bridge"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ArgonBrowserBridge" "DisplayVersion" "@VERSION@"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ArgonBrowserBridge" "Publisher" "Argon Tech Solutions"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ArgonBrowserBridge" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   IfSilent +2

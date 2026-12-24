@@ -184,6 +184,7 @@ func main() {
 				auto.Uncheck()
 			}
 		})
+		updateMenu(dir)
 		add("Desvincular…", "forget")
 		add("Salir", "quit")
 		d := desktop{dir: dir, current: l, roster: roster, view: func(index int, s string) { states[index].SetTitle(s) }, update: func(s string) { state.SetTitle(s); states[0].SetTitle(s) }, notify: notify, approve: confirm, actions: actions, idle: 5 * time.Minute, released: time.Minute,
