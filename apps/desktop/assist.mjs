@@ -48,38 +48,19 @@ function drawPointer({rect,previous,label,color,recording,guide}) {
   const dx=previous?previous.x-x:0,dy=previous?previous.y-y:0;
   const distance=Math.hypot(dx,dy);
   const moving=distance>3;
-  const travel=reduced?0:moving?Math.min(440,210+7*Math.sqrt(distance)):310;
+  const travel=reduced?0:moving?Math.min(540,375+distance*.32):310;
   if(travel){
+    const tilt=Math.max(-13,Math.min(13,-dx/15));
     const settle='cubic-bezier(.37,0,.63,1)';
     const pose=(offset,angle,scale,easing=settle)=>({
       offset,easing,transform:'rotate('+angle+'deg) scale('+scale+')'
     });
     if(moving){
-      // Peak late, brake quickly, then keep the hotspot pinned at the target.
+      // Ease both axes together. Only the label springs past its resting pose.
       tip.animate([
         {transform:'translate('+dx+'px,'+dy+'px)'},
         {transform:'translate(0px,0px)'}
-      ],{duration:travel,easing:'cubic-bezier(.55,.06,.65,1)'});
-
-      // Follow through around the tip. Scale down the gesture for nearby targets.
-      const strength=Math.min(1,distance/180);
-      const lean=-dx/distance*strength*10;
-      arrow.animate([
-        pose(0,0,1),pose(.56,lean,1+.065*strength),
-        pose(.83,-lean*.35,1-.045*strength),pose(1,0,1)
-      ],{duration:travel});
-
-      // Let the name tag catch up a beat after the arrow stops.
-      const trail=(offset,amount)=>({
-        offset,easing:settle,
-        transform:'translate('+dx*amount+'px,'+dy*amount+'px) rotate('+(-lean*amount*7)+'deg)'
-      });
-      const lag=Math.min(.08,15/distance);
-      const duration=travel+100;
-      badge.animate([
-        trail(0,0),trail(.62*travel/duration,lag),
-        trail(travel/duration,-lag*.25),trail(1,0)
-      ],{duration});
+      ],{duration:travel,easing:'cubic-bezier(.45,0,.25,1)'});
     }else{
       tip.animate([
         {...pose(0,-7,.62,'ease-out'),opacity:0},
@@ -87,13 +68,23 @@ function drawPointer({rect,previous,label,color,recording,guide}) {
         pose(.7,-1,.96),pose(1,0,1)
       ],{duration:travel});
     }
+    // The name tag trails the arrow on takeoff and catches up at rest.
+    const lag=Math.max(-14,Math.min(14,dx*.08));
+    badge.animate([
+      pose(0,0,1),
+      {offset:.3,transform:'translate('+lag+'px,5px) rotate('+(-tilt*.35)+'deg)'},
+      {offset:.63,transform:'translate('+(-lag*.45)+'px,-3px) rotate('+(tilt*.18)+'deg)'},
+      {offset:.82,transform:'translateY(1px)'},pose(1,0,1)
+    ],{duration:travel});
   }
-  let timer,finished=false;
-  const fade=()=>{
-    if(finished)return;
-    finished=true;
+  let timer,fading=false;
+  const stop=()=>{
     clearTimeout(timer);
     document.removeEventListener('pointerdown',press,true);
+  };
+  const fade=()=>{
+    fading=true;
+    stop();
     if(reduced){host.remove();return;}
     host.animate([{opacity:1},{opacity:0}],{duration:190,fill:'forwards'}).finished.then(()=>host.remove());
   };
@@ -117,10 +108,10 @@ function drawPointer({rect,previous,label,color,recording,guide}) {
   if(!guide)document.addEventListener('pointerdown',press,true);
   timer=setTimeout(fade,travel+(recording?1250:guide?2000:900));
   return {travel,dispose(state){
-    if(finished)return;
-    if(!state){host.remove();fade();return;}
-    document.removeEventListener('pointerdown',press,true);
-    clearTimeout(timer);
+    // Replacement is immediate even during the outgoing opacity animation.
+    stop();
+    if(!state){host.remove();return;}
+    if(fading)return;
     badge.style.background='#526173';
     badge.textContent=state;
     tip.style.filter='grayscale(1)';
@@ -159,7 +150,8 @@ export async function point(page,box,recording=false,participant=agent,guide=fal
       if(closed)return;
       await session.send('Runtime.callFunctionOn',{objectId,functionDeclaration:'function(s){this.dispose(s)}',
         arguments:[{value:state??null}]}).catch(()=>{});
-      await close();
+      // Keep the paused overlay reachable until replacement or the session timeout.
+      if(!state)await close();
     };
     entries.set(participant.id,{position:{x:box.x+box.width/2,y:box.y+box.height/2},time:Date.now(),dispose});
     timer=setTimeout(close,2900);

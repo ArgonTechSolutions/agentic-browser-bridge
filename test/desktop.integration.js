@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {chromium} from 'playwright-core';
+import {point,quietPointer} from '../apps/desktop/assist.mjs';
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -13,6 +15,30 @@ import tls from 'node:tls';
 import http from 'node:http';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+
+test('a new move replaces a fading or paused cursor for the same participant',async t=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium'});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const box={x:80,y:60,width:40,height:20};
+  const cursors=page.locator('html > div[aria-hidden=true]');
+  await point(page,box);
+  // Hold the actual fade open to avoid racing its 190 ms duration.
+  await page.waitForFunction(()=>{
+    const fade=document.querySelector('html > div').getAnimations()[0];
+    if(!fade)return false;
+    fade.pause();
+    return true;
+  },null,{timeout:5000});
+  await point(page,{...box,x:220});
+  assert.equal(await cursors.count(),1);
+  await quietPointer(page);
+  await point(page,box);
+  assert.equal(await cursors.count(),1);
+  await point(page,box,false,{id:'peer',label:'Peer',color:'#345678'});
+  await point(page,{...box,x:180});
+  assert.equal(await cursors.count(),2);
+});
 
 for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop pairing, sleeping, wake, private takeover, release and re-wake', {timeout:60000},async t=>{
   const dir=await mkdtemp(join(tmpdir(),'abb-desk-'));
