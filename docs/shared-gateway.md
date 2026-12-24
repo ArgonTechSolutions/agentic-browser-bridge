@@ -51,11 +51,29 @@ Preserve any trailing slash in the issuer.
 
 For [authentik](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/device_code),
 verify that the active brand already has a device code flow. Review changes to a
-shared brand separately. The gateway requests only `openid`, validates the ID
+shared brand separately. By default the gateway requests only `openid`, validates the ID
 token signature (RS256, PS256 or ES256), issuer, audience, authorized party,
 issue time, expiry and subject. Email and display name do not grant ownership.
 Use a dedicated client and stable subject mapping. The gateway exchanges the
-device code itself and keeps no provider tokens after login.
+device code itself. Without renewal it keeps no provider tokens after login.
+
+### Optional session renewal
+
+Set `renewSessions` to `true` and `revocationEndpoint` to the provider's HTTPS
+revocation endpoint on the token endpoint's origin. Enable the refresh token
+grant and the `offline_access` scope on this dedicated public client. Device
+login then requests `openid offline_access`. The provider must issue a refresh
+token on login and a signed ID token on each refresh. Use rotating refresh
+tokens. The original subject and any configured identity link must stay stable.
+
+The gateway stores one record per session in its own
+`ABB_CONNECTED_DIR/sessions` (0700, files 0600). Exclude this directory from
+exports and backups. Clients only keep their opaque gateway credential.
+Renewal runs on demand at 80% of ID token lifetime or five minutes, whichever
+comes first, and on first use after a gateway restart. Idle browsers stay
+asleep. An outage blocks renewal until a retry succeeds. Invalid grants end
+the local session. After 30 days, sign in again even if rotation still works.
+Authorization decisions remain per action. Keep the service clock synchronized.
 
 For the alternative token strategy use this shape instead.
 
@@ -97,11 +115,13 @@ node apps/gateway/index.js invite Laptop wss://bridge.example.org/device
 For SSO, open the displayed verification URL on a trusted device, check the
 provider and application, then enter only the code from your own terminal.
 Never accept someone else's login request. A successful login writes a new
-0600 session file. The gateway keeps a session digest in memory for eight hours.
+0600 session file. Without renewal the gateway keeps a session digest in memory for eight hours.
 Use `node apps/gateway/index.js logout` to revoke the current SSO session.
-Restarting the gateway invalidates all SSO sessions and outstanding invitations.
-Provider account changes do not terminate existing sessions immediately. Restart
-the gateway for immediate global invalidation. A logout or expiry does not
+Restarting the gateway invalidates outstanding invitations and nonrenewable
+sessions. Logout deletes the local renewal record and attempts revocation at
+the provider. For global invalidation, stop the gateway, revoke provider access
+and invalidate stored renewal records before restarting. Provider changes may
+take effect at the next renewal. A logout or expiry does not
 cancel actions already sent to a browser or remove device pairings.
 
 [Link the desktop](desktop.md#install-and-link) with the private invitation.

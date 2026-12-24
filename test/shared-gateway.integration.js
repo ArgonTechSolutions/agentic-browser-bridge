@@ -345,3 +345,99 @@ test('private policy DNS keeps the TLS name and refuses ambiguous answers',async
   await assert.rejects(check('policy.invalid'),/not authorized/);
   assert.equal(requests,1);
 });
+
+test('renewable sessions rotate once, survive restart, pin identity and fail closed', {timeout:45000}, async t=>{
+  const {serve,post,dir,env}=await setup(t);
+  const cert=join(dir,'refresh.pem'),key=join(dir,'refresh.key');
+  await exec('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert]);
+  env.NODE_EXTRA_CA_CERTS=cert;
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const jwk=await exportJWK(publicKey);
+  let count=0, mode='', next, revoked, grant=true;
+  const provider=https.createServer({key:await readFile(key),cert:await readFile(cert)},async(req,res)=>{
+    const reply=d=>res.end(JSON.stringify(d));
+    res.setHeader('content-type','application/json');
+    if(req.url==='/keys')return reply({keys:[{...jwk,kid:'refresh'}]});
+    let raw='';
+    for await(const b of req)raw+=b;
+    const fields=new URLSearchParams(raw);
+    if(req.url==='/decide')return reply({id:'a',revision:'1',expires:Date.now()+3000,
+      allowed:grant,reason:grant?'granted':'no_grant'});
+    if(req.url==='/device'){
+      assert.equal(fields.get('scope'),'openid offline_access');
+      return reply({device_code:'device',verification_uri:issuer+'/verify',user_code:'test',interval:1,expires_in:60});
+    }
+    if(req.url==='/revoke'){revoked=fields.get('token');return reply({});}
+    if(fields.get('grant_type')==='refresh_token'){
+      assert.equal(fields.get('refresh_token'),next);
+      count++;
+      if(mode==='invalid')return reply({error:'invalid_grant'});
+      if(mode==='offline')return res.writeHead(503).end('{}');
+    }
+    const id_token=await new SignJWT({iam_subject:mode==='link'?'other':'account'})
+      .setProtectedHeader({alg:'RS256',kid:'refresh'}).setIssuer(issuer)
+      .setSubject(mode==='subject'?'other':'owner').setAudience('test').setIssuedAt().setExpirationTime(mode==='short'?'3s':'5m').sign(privateKey);
+    if(mode==='norotation')return reply({id_token});
+    next=secret();
+    reply({id_token,refresh_token:next});
+  });
+  provider.listen(0,'127.0.0.1');
+  await once(provider,'listening');
+  t.after(()=>provider.close());
+  const issuer='https://127.0.0.1:'+provider.address().port;
+  const config={strategy:'oidc',issuer,clientId:'test',renewSessions:true,revocationEndpoint:issuer+'/revoke',
+    deviceEndpoint:issuer+'/device',tokenEndpoint:issuer+'/token',jwksUri:issuer+'/keys',
+    authorization:{mode:'enforce',issuer:'https://identity.invalid',subjectClaim:'iam_subject',
+      credential:'a'.repeat(43),endpoint:issuer+'/decide'}};
+  let {hub}=await serve(config);
+  async function restart(){
+    const exit=once(hub,'exit');hub.kill();await exit;
+    ({hub}=await serve(config));
+  }
+  async function login(){
+    const [,start]=await post('/login');
+    await new Promise(resolve=>setTimeout(resolve,1100));
+    const [status,data]=await post('/poll',null,{ticket:start.ticket});
+    assert.equal(status,200);
+    assert(!JSON.stringify(data).includes(next));
+    return data.credential;
+  }
+  const a=await login();
+  const directory=join(env.ABB_CONNECTED_DIR,'sessions');
+  const file=join(directory,digest(a)+'.json');
+  assert.equal((await stat(directory)).mode&0o777,0o700);
+  assert.equal((await stat(file)).mode&0o777,0o600);
+  const owner=(await post('/identity',a))[1].owner;
+  await restart();
+  const results=await Promise.all(Array.from({length:5},()=>post('/identity',a)));
+  assert(results.every(([status,data])=>status===200 && data.owner===owner));
+  assert.equal(count,1);
+  assert.equal(JSON.parse(await readFile(file)).token,next);
+  grant=false;
+  assert.equal((await post('/devices',a))[0],400);
+  grant=true;
+  for (mode of ['offline','subject','link']) {
+    await restart();
+    const original=next;
+    assert.equal((await post('/devices',a))[0],401);
+    next=original;
+  }
+  mode='short';
+  assert.equal((await post('/devices',a))[0],200);
+  const before=count;
+  await new Promise(resolve=>setTimeout(resolve,3100));
+  mode='norotation';
+  assert.equal((await post('/devices',a))[0],200);
+  assert.equal(count,before+1);
+  assert.equal((await post('/logout',a))[0],200);
+  assert.equal(revoked,next);
+  await restart();
+  assert.equal((await post('/devices',a))[0],401);
+  mode='';
+  const b=await login();
+  mode='invalid';
+  await restart();
+  assert.equal((await post('/devices',b))[0],401);
+  await assert.rejects(stat(join(directory,digest(b)+'.json')),{code:'ENOENT'});
+});
