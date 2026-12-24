@@ -52,6 +52,25 @@ func TestDesktopHarness(t *testing.T) {
 	d := desktop{dir: dir, current: l, actions: actions, roster: func(peers []peer) { fmt.Println("PEERS", peers) }, view: func(i int, s string) { fmt.Println("THREAD", i, s) }, idle: 8 * time.Second, released: 500 * time.Millisecond,
 		command: func(dir string) *exec.Cmd {
 			cmd := exec.Command("node", "--input-type=module", "-e", `import {serve} from './apps/desktop/worker.mjs';
+    // Only the isolated test panel gets a simulated local user. Exercise
+    // the actual button and worker event, without an unlock API in production.
+    import {chromium} from 'playwright-core';
+    const launch=chromium.launchPersistentContext.bind(chromium);
+    chromium.launchPersistentContext=async(...args)=>{
+      const context=await launch(...args);
+      const browser=context.browser(),create=browser.newContext.bind(browser);
+      browser.newContext=async options=>{
+        const panel=await create(options);
+        if(options.offline)panel.once('page',async page=>{
+          try{
+            await page.getByText('Hold A',{exact:true}).waitFor({timeout:3000});
+            await page.locator('#ready').click();
+          }catch{}
+        });
+        return panel;
+      };
+      return context;
+    };
     await serve(process.env.TEST_PROFILE,{headless:true,chromiumSandbox:false,executablePath:process.env.CHROMIUM_PATH});`)
 			cmd.Env = append(os.Environ(), "TEST_PROFILE="+filepath.Join(dir, "profile"))
 			cmd.Stderr = os.Stderr

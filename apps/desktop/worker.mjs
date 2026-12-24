@@ -1,5 +1,5 @@
 import {Recorder} from './record.mjs';
-import {point,quietPointer,showHelp,hintHelp} from './assist.mjs';
+import {point,scrollPointer,quietPointer,showHelp,hintHelp} from './assist.mjs';
 import {Transfers} from './files.mjs';
 // This process and its browser exist only while the desktop workspace is awake.
 import {readFile,writeFile,rename} from 'node:fs/promises';
@@ -15,9 +15,10 @@ export async function serve(profile, options) {
   const tools = new BrowserTools(control);
   const files=new Transfers();
   const recorder=new Recorder();
-  let help,request,hint;
+  let help,request,hint,completedHandoff;
   const label=process.env.ABB_INSTANCE_LABEL || 'Principal';
   tools.desktopPoint=point;
+  tools.desktopScroll=scrollPointer;
   tools.blockedPoint=page=>quietPointer(page,'No disponible');
   const pausePointers=state=>Promise.all(context?.pages().map(page=>quietPointer(page,state))??[]);
   // The tray closes stdin to interrupt an in-flight action. Abort a pending
@@ -80,11 +81,17 @@ export async function serve(profile, options) {
           if(request && control.mode==='human'){
             if(help?.page.isClosed()){await help.close().catch(()=>{});help=undefined;}
             if(help)await help.page.bringToFront().catch(()=>{});
-            else help=await showHelp(context.browser(),request,label,tools).catch(()=>undefined);
+            else {
+              const active=request;
+              help=await showHelp(context.browser(),active,label,tools,()=>{
+                if(request===active)send({localReady:active.id});
+              }).catch(()=>undefined);
+            }
           }
           continue;
         }
         if(name==='local_share'){
+          completedHandoff=request?.id;
           request=undefined;
           await hint?.();
           hint=undefined;
@@ -130,6 +137,7 @@ export async function serve(profile, options) {
         const result = await tools.call(name, args);
         if(name==='browser_request_human'){
           request=control.humanRequest;
+          completedHandoff=undefined;
           files.clear(true);
           await control.takeHuman('Ayuda solicitada','tray');
           const pages=context.pages();
@@ -139,14 +147,18 @@ export async function serve(profile, options) {
           }else if(pages.length===1)target=pages[0];
           if(target){
             await target.bringToFront().catch(()=>{});
-            hint=await hintHelp(target).catch(()=>undefined);
+            const active=request;
+            hint=await hintHelp(target,()=>{
+              if(request===active)send({localReview:active.id});
+            }).catch(()=>undefined);
           }
           result.content[0].text=JSON.stringify({...control.status(),waitingForHuman:true,
-            message:'Human lock active. Open help and return control from the local tray. Refer to the site by name, never by tab ID.',
+            handoffId:request.id,
+            message:'Human lock active. Ask the user to confirm Listo in Browser Bridge. Call browser_wait_for_human on supported clients or check browser_status before continuing.',
             instance:label,panel:false,helpAvailable:true});
         }
         if (name === 'browser_status') {
-          result.content[0].text = JSON.stringify({...JSON.parse(result.content[0].text),phase:'running',instance:label,recording:!!recorder.take});
+          result.content[0].text = JSON.stringify({...JSON.parse(result.content[0].text),phase:'running',instance:label,completedHandoff,recording:!!recorder.take});
         }
         send(result);
       } catch (err) { send(failure(err.message)); }

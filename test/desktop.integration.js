@@ -1,6 +1,6 @@
 import test from 'node:test';
 import {chromium} from 'playwright-core';
-import {point,quietPointer,hintHelp,showHelp} from '../apps/desktop/assist.mjs';
+import {point,scrollPointer,quietPointer,hintHelp,showHelp} from '../apps/desktop/assist.mjs';
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -23,6 +23,9 @@ test('a new move replaces a fading or paused cursor for the same participant',as
   const box={x:80,y:60,width:40,height:20};
   const cursors=page.locator('html > div[aria-hidden=true]');
   await point(page,box);
+  await scrollPointer(page,300);
+  await scrollPointer(page,-300);
+  assert.equal(await cursors.count(),1);
   await sleep(3200);
   assert.equal(await cursors.count(),1);
   await quietPointer(page);
@@ -50,12 +53,23 @@ test('help hint leaves the site in front and instructions are isolated on demand
   t.after(()=>browser.close());
   const page=await browser.newPage();
   await page.setContent('<button>Continue</button>');
-  const dismiss=await hintHelp(page);
+  let review=false,ready=false;
+  const dismiss=await hintHelp(page,()=>{review=true;});
+  const bounds=await page.locator('html > div').boundingBox();
+  await page.mouse.click(bounds.x+bounds.width/2+110,bounds.y+bounds.height/2);
+  await sleep(100);
+  assert.equal(review,true);
+  assert.equal(ready,false);
   assert.equal(browser.contexts().length,1);
   assert.equal(await page.locator('html > div').count(),1);
-  const help=await showHelp(browser,{tab:6,reason:'Local only',steps:[]},'Principal',{});
+  const help=await showHelp(browser,{tab:6,reason:'Local only',steps:[]},'Principal',{},()=>{ready=true;});
   assert.equal(await help.page.locator('p').textContent(),'Local only');
   assert.equal((await page.content()).includes('Local only'),false);
+  await help.page.locator('#ready').evaluate(el=>el.click());
+  assert.equal(ready,false);
+  await help.page.locator('#ready').click();
+  await sleep(100);
+  assert.equal(ready,true);
   await help.close();
   await dismiss();
   assert.equal(await page.locator('html > div').count(),0);
@@ -185,12 +199,15 @@ for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop p
     }
     const childHelp=await clients[0]('browser_request_human',{reason:'Hold A'});
     assert(childHelp.humanLock && !childHelp.panel);
-    pc.stdin.write('thread 1 help\n');
+    assert.match(childHelp.instance,/^Hilo [12]$/);
+    pc.stdin.write('thread '+childHelp.instance.split(' ')[1]+' help\n');
     assert.equal((await clients[1]('browser_tabs')).length,1);
-    pc.stdin.write('thread 1 share\nthread 2 share\n');
+    assert.equal((await clients[0]('browser_wait_for_human')).ready,true);
     await until(async()=>!(await clients[0]('browser_status')).humanLock);
     await Promise.all(clients.map(run=>run('browser_release')));
     assert.equal((await call('browser_tabs')).length,1);
+    await call('browser_scroll',{tab,pixels:100});
+    await call('browser_scroll',{tab,pixels:-100});
     const handoff=await call('browser_request_human',{tab,reason:'Local help',steps:[{text:'Check',selector:'#toggle'}]});
     assert(handoff.humanLock && handoff.helpAvailable && handoff.panel===false);
     pc.stdin.write('help\nhelp\n');
@@ -198,7 +215,10 @@ for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop p
     for(const name of ['browser_tabs','browser_downloads','browser_release'])
       assert((await agent.callTool({name,arguments:{}})).isError);
     assert(!log.includes('Un agente solicita ayuda'));
+    const handback=call('browser_wait_for_human');
+    await sleep(150);
     pc.stdin.write('share\n');
+    assert.equal((await handback).ready,true);
     await until(async()=>!(await call('browser_status')).humanLock);
     assert.equal((await call('browser_tabs')).length,1);
     const rejected=agent.callTool({name:'browser_record_start',arguments:{tab}});

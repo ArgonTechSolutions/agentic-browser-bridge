@@ -4,7 +4,7 @@ const agent = Object.freeze({id:'agent',label:'Agente',color:'#202328'});
 const pointers=new WeakMap();
 const idleMs=30_000;
 
-function drawPointer({rect,previous,label,color,idleMs,guide}) {
+function drawPointer({rect,previous,label,color,idleMs,guide,direction}) {
   const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
   const host=document.createElement('div');
   host.setAttribute('aria-hidden','true');
@@ -16,7 +16,7 @@ function drawPointer({rect,previous,label,color,idleMs,guide}) {
     parent.append(item);
     return item;
   };
-  const x=rect.x+rect.width/2,y=rect.y+rect.height/2;
+  const x=rect?rect.x+rect.width/2:innerWidth/2,y=rect?rect.y+rect.height/2:innerHeight/2;
   if(guide){
     const highlight=el(root,'outline:2px solid #099780;border-radius:6px;background:#27ceaf12');
     Object.assign(highlight.style,{left:rect.x+'px',top:rect.y+'px',width:rect.width+'px',height:rect.height+'px'});
@@ -49,7 +49,7 @@ function drawPointer({rect,previous,label,color,idleMs,guide}) {
   const dx=previous?previous.x-x:0,dy=previous?previous.y-y:0;
   const distance=Math.hypot(dx,dy);
   const moving=distance>3;
-  const travel=reduced?0:moving?Math.min(440,210+7*Math.sqrt(distance)):310;
+  const travel=reduced||direction?0:moving?Math.min(440,210+7*Math.sqrt(distance)):310;
   if(travel){
     const settle='cubic-bezier(.37,0,.63,1)';
     const pose=(offset,angle,scale,easing=settle)=>({
@@ -89,9 +89,50 @@ function drawPointer({rect,previous,label,color,idleMs,guide}) {
       ],{duration:travel});
     }
   }
-  let timer,fading=false;
+  // Match the arrow's four quadratic corners and straight edges so Chrome
+  // interpolates one outline in both directions without cross-fading icons.
+  let timer,fading=false,morph,chevron;
+  const scroll=sign=>{
+    if(fading || !host.isConnected)return false;
+    clearTimeout(timer);
+    timer=setTimeout(fade,idleMs);
+    // Stretch only the leading edge, with the tail anchored during the pull.
+    const capsule=(top,bottom)=>'path("M9 '+(top+6)+' Q9 '+top+' 15 '+top+' L15 '+top+
+      ' Q21 '+top+' 21 '+(top+6)+' L21 '+(bottom-6)+' Q21 '+bottom+' 15 '+bottom+
+      ' L15 '+bottom+' Q9 '+bottom+' 9 '+(bottom-6)+' Z")';
+    const slim=capsule(6,28);
+    const stretch=sign>0?capsule(6,33):capsule(1,28);
+    const shape='path("'+path.getAttribute('d')+'")';
+    const current=getComputedStyle(path).d;
+    morph?.cancel();
+    chevron?.remove();
+    chevron=document.createElementNS(svg.namespaceURI,'path');
+    chevron.setAttribute('d','M12.5 16 L15 18.5 L17.5 16');
+    chevron.setAttribute('fill','none');
+    chevron.setAttribute('stroke','white');
+    chevron.setAttribute('stroke-width','1.6');
+    chevron.setAttribute('stroke-linecap','round');
+    chevron.setAttribute('stroke-linejoin','round');
+    chevron.style.transformOrigin='15px 17px';
+    svg.append(chevron);
+    const easing='cubic-bezier(.42,0,.2,1)';
+    const frames=reduced?[{d:slim},{d:slim}]:[
+      {d:current,easing},{d:slim,offset:.19,easing},{d:stretch,offset:.4,easing},
+      {d:slim,offset:.61,easing},{d:slim,offset:.72,easing},{d:shape}
+    ];
+    morph=path.animate(frames,{duration:820});
+    const at=(offset,dy,opacity)=>({offset,opacity,transform:'translateY('+sign*dy+'px) scaleY('+sign+')'});
+    const glyph=chevron;
+    glyph.animate(reduced?[at(0,0,1),at(1,0,1)]:[
+      at(0,-3,0),at(.13,-3,0),at(.22,-2,1),at(.4,6,1),
+      at(.62,1,1),at(.71,2,1),at(.8,3,0),at(1,4,0)
+    ],{duration:820}).onfinish=()=>glyph.remove();
+    return true;
+  };
   const stop=()=>{
     clearTimeout(timer);
+    morph?.cancel();
+    chevron?.remove();
     document.removeEventListener('pointerdown',press,true);
   };
   const fade=()=>{
@@ -119,7 +160,8 @@ function drawPointer({rect,previous,label,color,idleMs,guide}) {
   };
   if(!guide)document.addEventListener('pointerdown',press,true);
   timer=setTimeout(fade,travel+(guide?2000:idleMs));
-  return {travel,dispose(state){
+  if(direction)scroll(direction);
+  return {travel,scroll,dispose(state){
     // Replacement is immediate even during the outgoing opacity animation.
     stop();
     if(!state){host.remove();return;}
@@ -135,11 +177,19 @@ export async function quietPointer(page,state='En pausa',participant=agent){
   await pointers.get(page)?.get(participant.id)?.dispose(state);
 }
 
-export async function point(page,box,recording=false,participant=agent,guide=false) {
+export async function scrollPointer(page,pixels){
+  if(!pixels)return;
+  const sign=Math.sign(pixels);
+  const prior=pointers.get(page)?.get(agent.id);
+  if(await prior?.scroll?.(sign))return;
+  await point(page,null,false,agent,false,sign);
+}
+
+export async function point(page,box,recording=false,participant=agent,guide=false,direction=0) {
   let entries=pointers.get(page);
   if(!entries){entries=new Map();pointers.set(page,entries);}
   const prior=entries.get(participant.id);
-  const previous=prior && Date.now()-prior.time<idleMs ? prior.position : null;
+  const previous=prior?.position && Date.now()-prior.time<idleMs ? prior.position : null;
   await prior?.dispose();
   const session=await page.context().newCDPSession(page);
   let timer,objectId,closed=false;
@@ -154,7 +204,7 @@ export async function point(page,box,recording=false,participant=agent,guide=fal
     const {executionContextId}=await session.send('Page.createIsolatedWorld',{
       frameId:frameTree.frame.id,worldName:'bridge-pointer'});
     const {result}=await session.send('Runtime.callFunctionOn',{executionContextId,
-      arguments:[{value:{rect:box,previous,label:participant.label,color:participant.color,idleMs,guide}}],
+      arguments:[{value:{rect:box,previous,label:participant.label,color:participant.color,idleMs,guide,direction}}],
       functionDeclaration:drawPointer.toString()});
     objectId=result.objectId;
     if(!objectId)throw Error('Pointer unavailable.');
@@ -165,35 +215,60 @@ export async function point(page,box,recording=false,participant=agent,guide=fal
       // Keep the paused overlay reachable until replacement or the session timeout.
       if(!state)await close();
     };
-    entries.set(participant.id,{position:{x:box.x+box.width/2,y:box.y+box.height/2},time:Date.now(),dispose});
-    timer=setTimeout(()=>dispose(),guide?2900:idleMs+1000);
-    timer.unref();
+    const entry={position:box?{x:box.x+box.width/2,y:box.y+box.height/2}:null,dispose};
+    const refresh=()=>{
+      entry.time=Date.now();
+      clearTimeout(timer);
+      timer=setTimeout(()=>dispose(),guide?2900:idleMs+1000);
+      timer.unref();
+    };
+    if(!guide)entry.scroll=async sign=>{
+      if(closed)return false;
+      const reply=await session.send('Runtime.callFunctionOn',{objectId,
+        functionDeclaration:'function(sign){return this.scroll(sign)}',arguments:[{value:sign}]}).catch(()=>null);
+      if(!reply?.result.value)return false;
+      refresh();
+      return true;
+    };
+    entries.set(participant.id,entry);
+    refresh();
     if(recording){
       const info=await session.send('Runtime.callFunctionOn',{objectId,functionDeclaration:'function(){return this.travel}'});
       await new Promise(resolve=>setTimeout(resolve,info.result.value));
     }
   } catch(err){await close();throw err;}
 }
-// Only a fixed, non-interactive hint goes into the visited document.
+// The site hint can only open the offline panel, never return control.
 // Instructions and all control actions remain outside the site.
-export async function hintHelp(page){
+export async function hintHelp(page,onReview){
   const session=await page.context().newCDPSession(page);
   function render(){
     const host=document.createElement('div');
     host.style.cssText='all:initial!important;position:fixed!important;inset:auto 12px 22px!important;pointer-events:none!important;z-index:2147483647!important';
     const note=document.createElement('div');
     note.style.cssText='margin:auto;width:fit-content;padding:12px 18px;background:#102739;color:white;border-radius:16px;box-shadow:0 4px 18px #0003;font:600 14px/1.5 system-ui;text-align:center';
-    note.textContent='Tu turno · Ver solicitud de ayuda en la bandeja de Browser Bridge';
+    note.textContent='Tu turno · Browser Bridge ';
+    const review=document.createElement('button');
+    review.textContent='Listo · revisar';
+    review.style.cssText='pointer-events:auto;margin-left:8px;padding:7px 12px;border:0;border-radius:10px;background:#62ead2;color:#102739;font:inherit;cursor:pointer';
+    note.append(review);
     host.attachShadow({mode:'closed'}).append(note);
     document.documentElement.append(host);
-    setTimeout(()=>host.remove(),7000);
-    return host;
+    const clicked=new Promise(resolve=>{
+      review.onclick=e=>{if(e.isTrusted)resolve(true);};
+      setTimeout(()=>{host.remove();resolve(false);},30000);
+    });
+    return {clicked,remove:()=>host.remove()};
   }
   try{
     const {frameTree}=await session.send('Page.getFrameTree');
     const {executionContextId}=await session.send('Page.createIsolatedWorld',{
       frameId:frameTree.frame.id,worldName:'bridge-hint'});
     const {result}=await session.send('Runtime.callFunctionOn',{executionContextId,functionDeclaration:render.toString()});
+    if(onReview)session.send('Runtime.callFunctionOn',{objectId:result.objectId,awaitPromise:true,
+      functionDeclaration:'function(){return this.clicked}'}).then(({result})=>{
+        if(result.value===true)onReview();
+      }).catch(()=>{});
     return async()=>{
       await session.send('Runtime.callFunctionOn',{objectId:result.objectId,functionDeclaration:'function(){this.remove()}'}).catch(()=>{});
       await session.detach().catch(()=>{});
@@ -201,7 +276,7 @@ export async function hintHelp(page){
   }catch(err){await session.detach().catch(()=>{});throw err;}
 }
 
-export async function showHelp(browser,request,label,tools) {
+export async function showHelp(browser,request,label,tools,onReady) {
   const panel=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:540,height:550}});
   try {
     const page=await panel.newPage();
@@ -212,11 +287,12 @@ export async function showHelp(browser,request,label,tools) {
       header{background:#102739;color:white;padding:16px 24px;font-weight:650}
       main{margin:22px;padding:24px;border-radius:16px;background:white;overflow-wrap:anywhere}
       h1{font-size:24px;margin:8px 0}small{font-weight:bold;color:#00735f}
-      footer{padding:14px;background:#def6ee;border-radius:10px}li{padding:4px}</style>
+      button#ready{display:block;width:100%;border:0;border-radius:10px;background:#007565;color:white;padding:14px;font:600 15px system-ui;margin-top:18px;cursor:pointer}footer{padding:14px;background:#def6ee;border-radius:10px}li{padding:4px}</style>
       <header>Browser Bridge</header><main><small>BLOQUEO HUMANO ACTIVO</small>
       <h1>El agente solicita tu ayuda</h1><p></p><ol></ol>
       <footer>El agente no puede ver ni controlar esta instancia. Completa los pasos en Chrome.
-      Cuando termines, usa «Devolver control» en la bandeja de Browser Bridge.</footer></main>`);
+      Antes de devolver el control, cierra las páginas sensibles. El agente podrá ver y manejar las pestañas de esta instancia.</footer>
+      <button id="ready" disabled>Listo, devolver control al agente</button></main>`);
     await page.exposeBinding('showStep',async({frame},index)=>{
       if(frame!==page.mainFrame() || frame.url()!=='about:blank' || !Number.isSafeInteger(index))return;
       const selector=request.steps[index]?.selector;
@@ -245,6 +321,17 @@ export async function showHelp(browser,request,label,tools) {
         document.querySelector('ol').append(li);
       }
     },{...request,label});
+    // Only a trusted click in this exact offline document can complete the request.
+    // No global binding survives navigation or is exposed to the visited site.
+    if(onReady)page.evaluate(()=>new Promise(resolve=>{
+      const button=document.querySelector('#ready');
+      button.disabled=false;
+      button.onclick=e=>{
+        if(!e.isTrusted || location.href!=='about:blank')return;
+        e.currentTarget.disabled=true;
+        resolve(true);
+      };
+    })).then(ok=>{if(ok && !page.isClosed() && page.url()==='about:blank')onReady();}).catch(()=>{});
     await page.bringToFront();
     return {page,close:()=>panel.close()};
   } catch(err){await panel.close();throw err;}

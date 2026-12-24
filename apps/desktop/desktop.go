@@ -33,7 +33,7 @@ func (d *desktop) run() {
 	var cancel context.CancelFunc
 	var online *session
 	var worker *engine
-	var pending string
+	var pending, handoff string
 	var configuring chan error
 	var private, waiting, allowed, recording bool
 	var approval chan bool
@@ -109,6 +109,7 @@ func (d *desktop) run() {
 		recording = false
 		worker.close()
 		worker = nil
+		handoff = ""
 		timeout = nil
 		waiting = false
 		private = false
@@ -140,6 +141,21 @@ func (d *desktop) run() {
 		pending = req.Name
 		deadline = time.After(32 * time.Second)
 		return nil
+	}
+	review := func() {
+		if waiting && handoff != "" && worker != nil {
+			_ = json.NewEncoder(worker.input).Encode(call{Name: "local_help"})
+		}
+	}
+	handBack := func() {
+		if waiting && pending == "" {
+			if worker == nil || json.NewEncoder(worker.input).Encode(call{Name: "local_share"}) == nil {
+				handoff = ""
+				waiting = false
+				timeout = time.After(d.idle)
+				status()
+			}
+		}
 	}
 	var id string
 	start()
@@ -210,17 +226,9 @@ func (d *desktop) run() {
 					status()
 				}
 			case "help":
-				if waiting && worker != nil {
-					_ = json.NewEncoder(worker.input).Encode(call{Name: "local_help"})
-				}
+				review()
 			case "share":
-				if waiting && pending == "" {
-					if worker == nil || json.NewEncoder(worker.input).Encode(call{Name: "local_share"}) == nil {
-						waiting = false
-						timeout = time.After(d.idle)
-						status()
-					}
-				}
+				handBack()
 			case "quit":
 				stop()
 				sleep()
@@ -458,11 +466,22 @@ func (d *desktop) run() {
 				continue
 			}
 			var r struct {
-				IsError bool
-				Content []struct{ Text string }
+				LocalReview, LocalReady string
+				IsError                 bool
+				Content                 []struct{ Text string }
 			}
 
 			json.Unmarshal(msg.data, &r)
+			// Local events are never MCP responses. Ignore stale panels and
+			// never let a help button release an unrelated manual lock.
+			if r.LocalReview != "" || r.LocalReady != "" {
+				if handoff != "" && r.LocalReview == handoff {
+					review()
+				} else if handoff != "" && r.LocalReady == handoff {
+					handBack()
+				}
+				continue
+			}
 			if len(r.Content) > 0 && (pending == "browser_files" || pending == "browser_status") {
 				var state struct{ Recording *bool }
 				if json.Unmarshal([]byte(r.Content[0].Text), &state) == nil && state.Recording != nil {
@@ -483,6 +502,11 @@ func (d *desktop) run() {
 			if !r.IsError {
 				switch name {
 				case "browser_request_human":
+					var info struct{ HandoffID string }
+					if len(r.Content) > 0 {
+						json.Unmarshal([]byte(r.Content[0].Text), &info)
+					}
+					handoff = info.HandoffID
 					waiting = true
 					timeout = nil
 					allowed = false

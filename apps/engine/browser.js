@@ -20,7 +20,7 @@ export const definitions = [
   ['browser_click', 'Click a unique Playwright locator (CSS or role selector).', {tab: 'number', selector: 'string'}],
   ['browser_fill', 'Fill a unique input. Do not supply passwords or authentication secrets; hand those steps to the human.', {tab: 'number', selector: 'string', text: 'string'}],
   ['browser_press', 'Press a key in a unique locator, e.g. Enter or Tab.', {tab: 'number', selector: 'string', key: 'string'}],
-  ['browser_scroll', 'Scroll a tab vertically by a number of pixels.', {tab: 'number', pixels: 'number'}],
+  ['browser_scroll', 'Scroll vertically in pixels. Positive goes down, negative goes up.', {tab: 'number', pixels: 'number'}],
   ['browser_logs', 'Read recent console message types and network response status/paths. No headers, bodies or URL query values are collected.', {tab: 'number'}],
 ];
 
@@ -467,7 +467,11 @@ export class BrowserTools {
           break;
         case 'browser_fill': await target.fill(args.text, {signal}); break;
         case 'browser_press': await target.press(args.key, {signal}); break;
-        case 'browser_scroll': await waitFor(page.mouse.wheel(0, args.pixels), signal); break;
+        case 'browser_scroll':
+          await waitFor(page.mouse.wheel(0, args.pixels), signal);
+          signal.throwIfAborted();
+          if (this.desktopScroll) await waitFor(this.desktopScroll(page,args.pixels),signal,800).catch(()=>signal.throwIfAborted());
+          break;
         case 'browser_logs': return asText(this.#logs.get(page));
         default: throw new Error('Unknown tool.');
       }
