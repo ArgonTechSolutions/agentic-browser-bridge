@@ -16,7 +16,7 @@ import (
 	"github.com/energye/systray"
 )
 
-const desktopAlpha = 9
+const desktopAlpha = 10
 const repo = "ArgonTechSolutions/agentic-browser-bridge"
 const desktopTag = "desktop-v0.1.0-alpha."
 
