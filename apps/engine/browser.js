@@ -442,16 +442,29 @@ export class BrowserTools {
         signal.throwIfAborted();
         await target.scrollIntoViewIfNeeded({signal});
         signal.throwIfAborted();
+        // Arrive before starting the recording preview. Locator.click alone
+        // dispatches the first move and the press in the same compositor frame.
+        const preview = name==='browser_click' && this.desktopPoint ? this.previewDelay?.(page) : 0;
+        if (preview) await target.hover({signal});
         const box = await target.boundingBox({signal});
         signal.throwIfAborted();
-        if (box) await this.indicate(page, box, signal);
+        if (box) await this.indicate(page, box, signal, preview);
       }
       signal.throwIfAborted();
       switch (name) {
         case 'browser_navigate': return asText(await this.navigate(page, args.url, signal));
         case 'browser_snapshot': return asText((await page.locator('body').ariaSnapshot({signal})).slice(0, 48000));
         case 'browser_screenshot': return {content: [{type:'image', data:(await page.screenshot({type:'png', timeout:10000, signal})).toString('base64'), mimeType:'image/png'}]};
-        case 'browser_click': await target.click({signal}); break;
+        case 'browser_click':
+          try {
+            if (this.desktopPoint && !(await target.isEnabled({signal}))) throw Error('Target is disabled.');
+            signal.throwIfAborted();
+            await target.click({signal});
+          } catch(err) {
+            await this.blockedPoint?.(page);
+            throw err;
+          }
+          break;
         case 'browser_fill': await target.fill(args.text, {signal}); break;
         case 'browser_press': await target.press(args.key, {signal}); break;
         case 'browser_scroll': await waitFor(page.mouse.wheel(0, args.pixels), signal); break;
@@ -494,11 +507,10 @@ export class BrowserTools {
     }
   }
 
-  async indicate(page, box, signal) {
-    // Locator boxes use page pixels. Report only a point in framebuffer pixels,
-    // without injecting anything into the site or moving the user's mouse.
+  async indicate(page, box, signal, preview = 0) {
     if (this.desktopPoint) {
-      await waitFor(this.desktopPoint(page,box),signal,800).catch(()=>signal.throwIfAborted());
+      await waitFor(this.desktopPoint(page,box,!!preview),signal,800).catch(()=>signal.throwIfAborted());
+      if (preview) await sleep(preview, undefined, {signal});
       return;
     }
     if (!this.control.point) return;

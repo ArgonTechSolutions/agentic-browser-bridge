@@ -1,31 +1,147 @@
-// Only visual hints enter the site. Instructions live in a separate, offline
-// context. The page has no API for returning control to the agent.
-export async function point(page,box) {
+// The agent is the first participant. Only display metadata enters the
+// renderer. Authorization and handback stay outside the visited document.
+const agent = Object.freeze({id:'agent',label:'Agente',color:'#202328'});
+const pointers=new WeakMap();
+
+function drawPointer({rect,previous,label,color,recording,guide}) {
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const host=document.createElement('div');
+  host.setAttribute('aria-hidden','true');
+  host.style.cssText='all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important';
+  const root=host.attachShadow({mode:'closed'});
+  const el=(parent,style)=>{
+    const item=document.createElement('div');
+    item.style.cssText='position:absolute;pointer-events:none;'+style;
+    parent.append(item);
+    return item;
+  };
+  const x=rect.x+rect.width/2,y=rect.y+rect.height/2;
+  if(guide){
+    const highlight=el(root,'outline:2px solid #099780;border-radius:6px;background:#27ceaf12');
+    Object.assign(highlight.style,{left:rect.x+'px',top:rect.y+'px',width:rect.width+'px',height:rect.height+'px'});
+  }
+  const tip=el(root,'transform-origin:0 0;');
+  tip.style.left=x+'px';
+  tip.style.top=y+'px';
+  const arrow=el(tip,'left:-4px;top:-4px;transform-origin:4px 4px;filter:drop-shadow(0 1px 2px #0005)');
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('width','30');
+  svg.setAttribute('height','34');
+  svg.setAttribute('viewBox','0 0 30 34');
+  const path=document.createElementNS(svg.namespaceURI,'path');
+  path.setAttribute('d','M3 5 Q3 1.6 6 3.6 L25.6 18.5 Q28.5 21 24.5 21 L15 21 Q13.8 21 13 22 L6.8 30 Q3 34 3 29 Z');
+  path.setAttribute('fill',color);
+  path.setAttribute('stroke','#fff');
+  path.setAttribute('stroke-linejoin','round');
+  path.setAttribute('stroke-width','2.1');
+  svg.append(path);
+  arrow.append(svg);
+  const badge=el(tip,'box-sizing:border-box;white-space:nowrap;max-width:165px;text-overflow:ellipsis;overflow:hidden;font:600 12px/16px system-ui,sans-serif;color:white;padding:4px 10px;border:1px solid #ffffffd9;box-shadow:0 2px 6px #0002');
+  badge.style.background=color;
+  badge.textContent=label;
+  document.documentElement.append(host);
+  const left=x+badge.offsetWidth+26>innerWidth;
+  const above=y+54>innerHeight;
+  badge.style.left=(left?-badge.offsetWidth-8:16)+'px';
+  badge.style.top=(above?-31:22)+'px';
+  badge.style.borderRadius=above?'10px 10px 10px 4px':left?'10px 4px 10px 10px':'4px 10px 10px 10px';
+  const dx=previous?previous.x-x:0,dy=previous?previous.y-y:0;
+  const distance=Math.hypot(dx,dy);
+  const travel=reduced?0:distance>3?Math.min(410,220+distance*.36):140;
+  if(travel){
+    const frames=[];
+    const tilt=Math.min(14,Math.max(-14,-dx/18));
+    // Damped spring. Limit overshoot to avoid pointing at a nearby control.
+    for(let i=0;i<=32;i++){
+      const t=i/32;
+      const k=i===32?0:Math.exp(-6.6*t)*(Math.cos(7.8*t)+.846*Math.sin(7.8*t));
+      const offset=Math.max(k,-7/Math.max(distance,1));
+      const scale=distance>3?1:1-.24*k;
+      frames.push({transform:'translate('+dx*offset+'px,'+dy*offset+'px) rotate('+tilt*k+'deg) scale('+scale+')',
+        opacity:previous?1:Math.min(1,t*4)});
+    }
+    tip.animate(frames,{duration:travel});
+  }
+  let timer,finished=false;
+  const fade=()=>{
+    if(finished)return;
+    finished=true;
+    clearTimeout(timer);
+    document.removeEventListener('pointerdown',press,true);
+    if(reduced){host.remove();return;}
+    host.animate([{opacity:1},{opacity:0}],{duration:190,fill:'forwards'}).finished.then(()=>host.remove());
+  };
+  const press=e=>{
+    if(!e.isTrusted || !host.isConnected || Math.hypot(e.clientX-x,e.clientY-y)>6)return;
+    document.removeEventListener('pointerdown',press,true);
+    if(reduced)return;
+    arrow.animate([{transform:'scale(1)'},{transform:'scale(.82)',offset:.27},
+      {transform:'scale(1.07)',offset:.66},{transform:'scale(1)'}],{duration:255});
+    for(const angle of [-82,-47,-12,23]){
+      const ray=el(tip,'height:9px;width:2.5px;left:-1.25px;top:-4.5px;border-radius:2px;box-shadow:0 0 0 1px #fff9');
+      ray.style.background=color;
+      const rotate='rotate('+angle+'deg) ';
+      ray.animate([{transform:rotate+'translateY(-7px) scaleY(.2)',opacity:0},
+        {transform:rotate+'translateY(-15px)',opacity:1,offset:.32},
+        {transform:rotate+'translateY(-24px) scaleY(.22)',opacity:0}],
+        {duration:310,easing:'ease-out',fill:'forwards'});
+    }
+  };
+  if(!guide)document.addEventListener('pointerdown',press,true);
+  timer=setTimeout(fade,travel+(recording?1250:guide?2000:900));
+  return {travel,dispose(state){
+    if(finished)return;
+    if(!state){host.remove();fade();return;}
+    document.removeEventListener('pointerdown',press,true);
+    clearTimeout(timer);
+    badge.style.background='#526173';
+    badge.textContent=state;
+    tip.style.filter='grayscale(1)';
+    timer=setTimeout(fade,460);
+  }};
+}
+
+export async function quietPointer(page,state='En pausa',participant=agent){
+  await pointers.get(page)?.get(participant.id)?.dispose(state);
+}
+
+export async function point(page,box,recording=false,participant=agent,guide=false) {
+  let entries=pointers.get(page);
+  if(!entries){entries=new Map();pointers.set(page,entries);}
+  const prior=entries.get(participant.id);
+  const previous=prior && Date.now()-prior.time<4500 ? prior.position : null;
+  await prior?.dispose();
   const session=await page.context().newCDPSession(page);
+  let timer,objectId,closed=false;
+  const close=async()=>{
+    if(closed)return;
+    closed=true;
+    clearTimeout(timer);
+    await session.detach().catch(()=>{});
+  };
   try {
     const {frameTree}=await session.send('Page.getFrameTree');
     const {executionContextId}=await session.send('Page.createIsolatedWorld',{
       frameId:frameTree.frame.id,worldName:'bridge-pointer'});
-    await session.send('Runtime.callFunctionOn',{executionContextId,arguments:[{value:box}],
-      functionDeclaration:function(rect){
-        globalThis.previousPointer?.remove();
-        const host=document.createElement('div');
-        host.style.cssText='position:fixed!important;pointer-events:none!important;z-index:2147483647!important;inset:0!important';
-        const root=host.attachShadow({mode:'closed'});
-        const ring=document.createElement('div');
-        ring.style.cssText='position:absolute;outline:3px solid #0ba991;border-radius:6px;background:#27ceaf18';
-        Object.assign(ring.style,{left:rect.x+'px',top:rect.y+'px',width:rect.width+'px',height:rect.height+'px'});
-        const arrow=document.createElement('div');
-        arrow.style.cssText='position:absolute;left:50%;top:50%;width:21px;height:26px;background:#007665;clip-path:polygon(0 0,100% 60%,58% 65%,81% 96%,60% 100%,38% 69%,0 94%)';
-        ring.append(arrow);
-        root.append(ring);
-        document.documentElement.append(host);
-        globalThis.previousPointer=host;
-        setTimeout(()=>host.remove(),1100);
-      }.toString()});
-  } finally {await session.detach().catch(()=>{});}
+    const {result}=await session.send('Runtime.callFunctionOn',{executionContextId,
+      arguments:[{value:{rect:box,previous,label:participant.label,color:participant.color,recording,guide}}],
+      functionDeclaration:drawPointer.toString()});
+    objectId=result.objectId;
+    if(!objectId)throw Error('Pointer unavailable.');
+    const dispose=async state=>{
+      if(closed)return;
+      await session.send('Runtime.callFunctionOn',{objectId,functionDeclaration:'function(s){this.dispose(s)}',
+        arguments:[{value:state??null}]}).catch(()=>{});
+      await close();
+    };
+    entries.set(participant.id,{position:{x:box.x+box.width/2,y:box.y+box.height/2},time:Date.now(),dispose});
+    timer=setTimeout(close,2900);
+    if(recording){
+      const info=await session.send('Runtime.callFunctionOn',{objectId,functionDeclaration:'function(){return this.travel}'});
+      await new Promise(resolve=>setTimeout(resolve,info.result.value));
+    }
+  } catch(err){await close();throw err;}
 }
-
 export async function showHelp(browser,request,label,tools) {
   const panel=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:540,height:550}});
   try {
@@ -52,7 +168,7 @@ export async function showHelp(browser,request,label,tools) {
       await target.bringToFront();
       await element.scrollIntoViewIfNeeded({timeout:1000});
       const box=await element.boundingBox({timeout:1000});
-      if(box)await point(target,box);
+      if(box)await point(target,box,false,agent,true);
     });
     await page.evaluate(({reason,steps,label})=>{
       document.querySelector('header').append(' · '+label);

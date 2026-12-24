@@ -37,7 +37,28 @@ for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop p
     if(req.url!=='/favicon.ico')hits.push(req.url);
     res.setHeader('Cache-Control','no-store');
     if(req.url==='/report'){res.setHeader('Content-Disposition','attachment; filename="sample.csv"');res.end(bytes);return;}
-    res.end('<title>Fixture</title><button id="toggle" onclick="this.textContent=42">Demo</button><a href="/report">Download</a><input type="file" onchange="document.title=this.files[0].size">');
+    res.end(`<!doctype html><html lang="es"><meta charset="utf-8"><title>Fixture</title>
+      <style>
+        body{margin:0;display:grid;place-items:center;height:100vh;background:#edf2f5;color:#193347;font:14px system-ui}
+        main{width:420px;padding:32px;background:white;border:1px solid #d9e3eb;border-radius:20px;box-shadow:0 12px 40px #13334d0a}
+        small{font-weight:700;letter-spacing:2px;color:#007466}
+        h1{letter-spacing:-1px;margin:8px 0 20px;font-size:26px}
+        section{display:flex;gap:14px}
+        button{font:600 15px system-ui;flex:1;color:#264258;background:white;border:1px solid #cbd8e0;border-radius:9px;padding:14px}
+        button[aria-pressed=true]{background:#e0f6ef;color:#006454;border-color:#16977e}
+        button:disabled{color:#86949d;background:#f2f5f7}
+        footer{margin-top:30px;color:#557084}
+        a,input{position:absolute;top:110vh}a{left:20px}input{left:150px}
+      </style>
+      <main><small>BROWSER BRIDGE</small><h1>Prueba de interacción</h1>
+      <section><button id="toggle">Vista previa</button><button id="apply">Aplicar cambios</button></section>
+      <footer>Elige una acción para continuar.</footer></main>
+      <a href="/report">Download</a><input type="file" onchange="document.title=this.files[0].size">
+      <script>for(const b of document.querySelectorAll('button'))b.onclick=()=>{
+        for(const item of document.querySelectorAll('button'))item.setAttribute('aria-pressed',item===b);
+        if(b.id==='apply')document.getElementById('toggle').disabled=true;
+        document.querySelector('footer').textContent=b.id==='toggle'?'Vista previa activa.':'Cambios aplicados.';
+      }</script></html>`);
   });
   let pc,proxy;
   t.after(async()=>{
@@ -141,11 +162,25 @@ for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop p
     assert((await start).recording);
     await sleep(550);
     await call('browser_click',{tab,selector:'#toggle'});
-    await sleep(950);
+    await sleep(420);
+    await call('browser_click',{tab,selector:'#apply'});
+    await sleep(700);
+    const blocked=await agent.callTool({name:'browser_click',arguments:{tab,selector:'#toggle'}});
+    assert(blocked.isError && blocked.content[0].text.includes('disabled'));
+    await sleep(1100);
     const take=await call('browser_record_stop');
     assert(take.frames>1 && take.events>0);
     const evidence=JSON.parse(await readFile(take.manifest,'utf8'));
-    assert(evidence.events.some(e=>e.type==='click'));
+    const arrival=evidence.events.find(e=>e.type==='pointermove');
+    const press=evidence.events.find(e=>e.type==='pointerdown');
+    assert(arrival && press && evidence.events.some(e=>e.type==='click'));
+    assert(Math.hypot(arrival.x-press.x,arrival.y-press.y)<2);
+    assert(press.epochSeconds-arrival.epochSeconds>=0.49);
+    assert(evidence.frames.some(f=>f.epochSeconds>=arrival.epochSeconds && f.epochSeconds<press.epochSeconds));
+    const presses=evidence.events.filter(e=>e.type==='pointerdown');
+    assert.equal(presses.length,2);
+    const secondMove=evidence.events.find(e=>e.type==='pointermove' && e.epochSeconds>press.epochSeconds);
+    assert(presses[1].epochSeconds-secondMove.epochSeconds>=0.49);
     assert(evidence.frames.every(frame=>frame.metadata.timestamp===frame.epochSeconds));
     assert.equal(evidence.viewport.height%2,0);
     log=log.replaceAll('Grabar pestaña','previous');

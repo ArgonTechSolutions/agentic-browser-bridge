@@ -6,8 +6,8 @@ The tray is a native Go process. It keeps an outbound WSS connection while linke
 
 First [check the private WSS route from the device](device-network.md). Tailscale is optional. The tray requires a trusted TLS certificate even on a LAN.
 
-- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha4-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
-- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha4-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
+- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha5-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
+- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha5-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
 
 Quit the tray before upgrading. The dedicated Stable profile lives in `chrome-stable` under the app data directory. Existing Edge and Chromium profiles in `profile` remain separate. Set `ABB_DESKTOP_BROWSER=msedge` on Windows or `ABB_DESKTOP_BROWSER=chromium` on Linux in the tray process environment to use the legacy browser explicitly. No automatic fallback or profile copying occurs.
 
@@ -95,7 +95,7 @@ File transfer permission and account linking still have separate confirmations.
    numeric tab ID. Choose **Permitir grabación y envío** on the matching
    instance in the tray within 30 seconds. A previous transfer grant never
    approves recording. IAM requires operation and download access.
-2. Perform the real interaction. Keep the same document and viewport. Capture
+2. Perform the real interaction. Keep the same document and viewport. Starting in alpha5, the recorded tab shows a cursor over the target for about 500 ms before a click and short impact strokes on pointer down. Other tabs and normal automation have no added delay. Capture
    includes **visible text** even though it collects no audio or keystroke log.
    It records one tab's renderer frames and trusted pointer events in the
    main document. It temporarily sets an even viewport up to 1920 × 1080.

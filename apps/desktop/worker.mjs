@@ -1,5 +1,5 @@
 import {Recorder} from './record.mjs';
-import {point,showHelp} from './assist.mjs';
+import {point,quietPointer,showHelp} from './assist.mjs';
 import {Transfers} from './files.mjs';
 // This process and its browser exist only while the desktop workspace is awake.
 import {readFile,writeFile,rename} from 'node:fs/promises';
@@ -18,6 +18,14 @@ export async function serve(profile, options) {
   let help;
   const label=process.env.ABB_INSTANCE_LABEL || 'Principal';
   tools.desktopPoint=point;
+  tools.blockedPoint=page=>quietPointer(page,'No disponible');
+  const pausePointers=()=>Promise.all(context?.pages().map(page=>quietPointer(page))??[]);
+  // The tray closes stdin to interrupt an in-flight action. Abort a pending
+  // preview immediately instead of allowing its click during shutdown.
+  lines.once('close',()=>{
+    if(control.active)void control.takeHuman('Local interruption','tray');
+  });
+  tools.previewDelay=page=>recorder.take?.page===page ? 500 : 0;
   let context, ready = false;
   const inventory = join(profile,'abb-tabs.json');
   async function checkpoint() {
@@ -63,6 +71,7 @@ export async function serve(profile, options) {
       const {name, args} = JSON.parse(line);
       if (name === 'shutdown') break;
       try {
+        if(['local_lock','local_reset','browser_request_human'].includes(name))await pausePointers();
         if(name==='local_discard'){await recorder.clear();continue;}
         if(['local_share','local_lock','local_reset','browser_release','browser_request_human'].includes(name))
           await recorder.clear();
