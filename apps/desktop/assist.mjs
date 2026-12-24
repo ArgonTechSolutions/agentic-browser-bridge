@@ -50,52 +50,31 @@ function drawPointer({rect,previous,label,color,recording,guide}) {
   const moving=distance>3;
   const travel=reduced?0:moving?Math.min(540,375+distance*.32):310;
   if(travel){
-    // Ease into the first crest, then let each rebound lose energy. Bound
-    // the travel beyond the target independently of the length of the jump.
-    const overshoot=Math.min(.12,13/Math.max(1,distance));
     const tilt=Math.max(-13,Math.min(13,-dx/15));
     const settle='cubic-bezier(.37,0,.63,1)';
-    const pose=(offset,k,lift,angle,scale,easing=settle,bend=0)=>({
-      offset,easing,transform:'translate('+(dx*k+bend)+'px,'+(dy*k-lift)+'px) rotate('+angle+'deg) scale('+scale+')'
+    const pose=(offset,angle,scale,easing=settle)=>({
+      offset,easing,transform:'rotate('+angle+'deg) scale('+scale+')'
     });
     if(moving){
-      // Sample a bowed path in advance so the compositor can play it
-      // without a JS frame loop. Bend sideways for vertical moves.
-      const arc=Math.min(48,distance*.16);
-      let side=dx<0?1:-1;
-      // Curve inward when both targets are close to a viewport edge.
-      const midX=x+dx/2,midY=y+dy/2;
-      if(midY<arc || midX+side*dy*arc/distance<0 || midX+side*dy*arc/distance>innerWidth)side*=-1;
-      const flight=Array.from({length:17},(_,i)=>{
-        const t=i/16;
-        const progress=t*t*(3-2*t);
-        const bow=4*progress*(1-progress);
-        const k=1-progress*(1+overshoot);
-        const bend=arc*bow*side*dy/distance;
-        const lift=-arc*bow*side*dx/distance;
-        return pose(.56*t,k,lift,tilt*(bow-.45*progress),1+.085*bow-.06*progress,
-          'linear',bend);
-      });
+      // Ease both axes together. Only the label springs past its resting pose.
       tip.animate([
-        ...flight,
-        pose(.73,overshoot*.4,Math.min(4,arc),tilt*.23,1.055),
-        pose(.88,-overshoot*.12,0,-tilt*.08,.985),
-        pose(1,0,0,0,1)
-      ],{duration:travel});
+        {transform:'translate('+dx+'px,'+dy+'px)'},
+        {transform:'translate(0px,0px)'}
+      ],{duration:travel,easing:'cubic-bezier(.45,0,.25,1)'});
     }else{
       tip.animate([
-        {...pose(0,0,0,-7,.62,'ease-out'),opacity:0},
-        {...pose(.42,0,0,3,1.15),opacity:1},
-        pose(.7,0,0,-1,.96),pose(1,0,0,0,1)
+        {...pose(0,-7,.62,'ease-out'),opacity:0},
+        {...pose(.42,3,1.15),opacity:1},
+        pose(.7,-1,.96),pose(1,0,1)
       ],{duration:travel});
     }
     // The name tag trails the arrow on takeoff and catches up at rest.
     const lag=Math.max(-14,Math.min(14,dx*.08));
     badge.animate([
-      pose(0,0,0,0,1),
+      pose(0,0,1),
       {offset:.3,transform:'translate('+lag+'px,5px) rotate('+(-tilt*.35)+'deg)'},
       {offset:.63,transform:'translate('+(-lag*.45)+'px,-3px) rotate('+(tilt*.18)+'deg)'},
-      pose(.82,0,-1,0,1),pose(1,0,0,0,1)
+      {offset:.82,transform:'translateY(1px)'},pose(1,0,1)
     ],{duration:travel});
   }
   let timer,finished=false;
