@@ -69,7 +69,7 @@ func (d *desktop) run() {
 		case pending == "record-consent":
 			var take struct{ Tab int }
 			json.Unmarshal(held.Args, &take)
-			d.update(fmt.Sprintf("🟠 Grabar pestaña %d y enviar al gateway", take.Tab))
+			d.update(fmt.Sprintf("🟠 Grabar pestaña con ID %d y enviar al gateway", take.Tab))
 		case recording:
 			d.update("🔴 Grabando pestaña")
 		default:
@@ -208,6 +208,10 @@ func (d *desktop) run() {
 						_ = json.NewEncoder(worker.input).Encode(call{Name: "local_lock"})
 					}
 					status()
+				}
+			case "help":
+				if waiting && worker != nil {
+					_ = json.NewEncoder(worker.input).Encode(call{Name: "local_help"})
 				}
 			case "share":
 				if waiting && pending == "" {

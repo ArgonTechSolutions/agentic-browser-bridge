@@ -6,8 +6,8 @@ The tray is a native Go process. It keeps an outbound WSS connection while linke
 
 First [check the private WSS route from the device](device-network.md). Tailscale is optional. The tray requires a trusted TLS certificate even on a LAN.
 
-- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha5-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
-- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha5-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
+- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha6-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
+- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha6-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Packages are unsigned pilot builds. Check their SHA-256 values over a trusted channel.
 
 Quit the tray before upgrading. The dedicated Stable profile lives in `chrome-stable` under the app data directory. Existing Edge and Chromium profiles in `profile` remain separate. Set `ABB_DESKTOP_BROWSER=msedge` on Windows or `ABB_DESKTOP_BROWSER=chromium` on Linux in the tray process environment to use the legacy browser explicitly. No automatic fallback or profile copying occurs.
 
@@ -79,13 +79,19 @@ ends the temporary profile. Save work first. After release, request another
 instance or explicitly select the device again for the main profile. Multiple
 threads using the default profile still share that profile.
 
-The agent pointer marks targeted controls without moving the OS mouse.
-`browser_request_human` locks the requested instance, discards its recording
-and opens instructions in an offline Chrome context. **Mostrar** highlights
-a matching element. The help panel displays agent-supplied instructions.
-Verify the destination before entering information. Use the instance menu
-in the tray for **Tomar control humano** and **Devolver control**. Close
-sensitive pages before handing back. Check status and refresh tabs afterward.
+Each `tab` value is an ID within the instance. A single remaining tab can
+have ID 6. Count live entries in `browser_tabs` by excluding suspended ones.
+Refer to the site by title or domain when asking a person for help.
+
+The pointer stays at the last target for 30 seconds, then fades. Releasing
+the session clears it. A human handoff pauses the pointer immediately.
+`browser_request_human` locks the requested instance and discards its recording.
+The target tab shows a brief, non-interactive hint when available. In the
+tray, open **Principal** or the matching **Hilo** and choose **Ver solicitud
+de ayuda** to open instructions in an isolated, offline Chrome window.
+**Mostrar** highlights a matching element. Verify the destination before
+entering information. Close sensitive pages before using **Devolver control**
+in the tray. Check status and refresh tabs afterward.
 File transfer permission and account linking still have separate confirmations.
 
 ## PR evidence with Capture

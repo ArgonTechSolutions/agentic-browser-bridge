@@ -11,7 +11,7 @@ if (shared) credentials();
 
 const browserTools = definitions.map(([name, description, fields, optional]) => ({
   name, description:name==='browser_request_human'
-    ? 'Ask for local help. On desktop v2 this locks the instance and discards recording. Wait for browser_status to show local handback. Never include secrets.'
+    ? 'Ask for local help. On desktop v2 this locks the instance and discards recording. Tell the user which site needs attention by name, never by tab number. Wait for browser_status to show local handback. Never include secrets.'
     : description,
   inputSchema: {type: 'object', properties: {...Object.fromEntries(Object.entries(fields).map(([key, type]) => [key, {type}])), ...optional}, required: Object.keys(fields), additionalProperties: false},
   annotations: {readOnlyHint: ['browser_status', 'browser_tabs', 'browser_snapshot', 'browser_screenshot', 'browser_logs'].includes(name), openWorldHint: true},

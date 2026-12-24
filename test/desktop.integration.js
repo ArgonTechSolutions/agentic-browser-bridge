@@ -1,6 +1,6 @@
 import test from 'node:test';
 import {chromium} from 'playwright-core';
-import {point,quietPointer} from '../apps/desktop/assist.mjs';
+import {point,quietPointer,hintHelp,showHelp} from '../apps/desktop/assist.mjs';
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -23,6 +23,9 @@ test('a new move replaces a fading or paused cursor for the same participant',as
   const box={x:80,y:60,width:40,height:20};
   const cursors=page.locator('html > div[aria-hidden=true]');
   await point(page,box);
+  await sleep(3200);
+  assert.equal(await cursors.count(),1);
+  await quietPointer(page);
   // Hold the actual fade open to avoid racing its 190 ms duration.
   await page.waitForFunction(()=>{
     const fade=document.querySelector('html > div').getAnimations()[0];
@@ -38,6 +41,25 @@ test('a new move replaces a fading or paused cursor for the same participant',as
   await point(page,box,false,{id:'peer',label:'Peer',color:'#345678'});
   await point(page,{...box,x:180});
   assert.equal(await cursors.count(),2);
+  await quietPointer(page,null);
+  assert.equal(await cursors.count(),1);
+});
+
+test('help hint leaves the site in front and instructions are isolated on demand',async t=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium'});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent('<button>Continue</button>');
+  const dismiss=await hintHelp(page);
+  assert.equal(browser.contexts().length,1);
+  assert.equal(await page.locator('html > div').count(),1);
+  const help=await showHelp(browser,{tab:6,reason:'Local only',steps:[]},'Principal',{});
+  assert.equal(await help.page.locator('p').textContent(),'Local only');
+  assert.equal((await page.content()).includes('Local only'),false);
+  await help.close();
+  await dismiss();
+  assert.equal(await page.locator('html > div').count(),0);
+  assert.equal(browser.contexts().length,1);
 });
 
 for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop pairing, sleeping, wake, private takeover, release and re-wake', {timeout:60000},async t=>{
@@ -162,14 +184,16 @@ for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop p
       assert(tabs[0].url.endsWith('/'+label));
     }
     const childHelp=await clients[0]('browser_request_human',{reason:'Hold A'});
-    assert(childHelp.humanLock);
+    assert(childHelp.humanLock && !childHelp.panel);
+    pc.stdin.write('thread 1 help\n');
     assert.equal((await clients[1]('browser_tabs')).length,1);
     pc.stdin.write('thread 1 share\nthread 2 share\n');
     await until(async()=>!(await clients[0]('browser_status')).humanLock);
     await Promise.all(clients.map(run=>run('browser_release')));
     assert.equal((await call('browser_tabs')).length,1);
     const handoff=await call('browser_request_human',{tab,reason:'Local help',steps:[{text:'Check',selector:'#toggle'}]});
-    assert(handoff.humanLock && handoff.panel);
+    assert(handoff.humanLock && handoff.helpAvailable && handoff.panel===false);
+    pc.stdin.write('help\nhelp\n');
     assert((await call('browser_status')).humanLock);
     for(const name of ['browser_tabs','browser_downloads','browser_release'])
       assert((await agent.callTool({name,arguments:{}})).isError);

@@ -2,8 +2,9 @@
 // renderer. Authorization and handback stay outside the visited document.
 const agent = Object.freeze({id:'agent',label:'Agente',color:'#202328'});
 const pointers=new WeakMap();
+const idleMs=30_000;
 
-function drawPointer({rect,previous,label,color,recording,guide}) {
+function drawPointer({rect,previous,label,color,idleMs,guide}) {
   const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
   const host=document.createElement('div');
   host.setAttribute('aria-hidden','true');
@@ -117,7 +118,7 @@ function drawPointer({rect,previous,label,color,recording,guide}) {
     }
   };
   if(!guide)document.addEventListener('pointerdown',press,true);
-  timer=setTimeout(fade,travel+(recording?1250:guide?2000:900));
+  timer=setTimeout(fade,travel+(guide?2000:idleMs));
   return {travel,dispose(state){
     // Replacement is immediate even during the outgoing opacity animation.
     stop();
@@ -138,7 +139,7 @@ export async function point(page,box,recording=false,participant=agent,guide=fal
   let entries=pointers.get(page);
   if(!entries){entries=new Map();pointers.set(page,entries);}
   const prior=entries.get(participant.id);
-  const previous=prior && Date.now()-prior.time<4500 ? prior.position : null;
+  const previous=prior && Date.now()-prior.time<idleMs ? prior.position : null;
   await prior?.dispose();
   const session=await page.context().newCDPSession(page);
   let timer,objectId,closed=false;
@@ -153,7 +154,7 @@ export async function point(page,box,recording=false,participant=agent,guide=fal
     const {executionContextId}=await session.send('Page.createIsolatedWorld',{
       frameId:frameTree.frame.id,worldName:'bridge-pointer'});
     const {result}=await session.send('Runtime.callFunctionOn',{executionContextId,
-      arguments:[{value:{rect:box,previous,label:participant.label,color:participant.color,recording,guide}}],
+      arguments:[{value:{rect:box,previous,label:participant.label,color:participant.color,idleMs,guide}}],
       functionDeclaration:drawPointer.toString()});
     objectId=result.objectId;
     if(!objectId)throw Error('Pointer unavailable.');
@@ -165,13 +166,41 @@ export async function point(page,box,recording=false,participant=agent,guide=fal
       if(!state)await close();
     };
     entries.set(participant.id,{position:{x:box.x+box.width/2,y:box.y+box.height/2},time:Date.now(),dispose});
-    timer=setTimeout(close,2900);
+    timer=setTimeout(()=>dispose(),guide?2900:idleMs+1000);
+    timer.unref();
     if(recording){
       const info=await session.send('Runtime.callFunctionOn',{objectId,functionDeclaration:'function(){return this.travel}'});
       await new Promise(resolve=>setTimeout(resolve,info.result.value));
     }
   } catch(err){await close();throw err;}
 }
+// Only a fixed, non-interactive hint goes into the visited document.
+// Instructions and all control actions remain outside the site.
+export async function hintHelp(page){
+  const session=await page.context().newCDPSession(page);
+  function render(){
+    const host=document.createElement('div');
+    host.style.cssText='all:initial!important;position:fixed!important;inset:auto 12px 22px!important;pointer-events:none!important;z-index:2147483647!important';
+    const note=document.createElement('div');
+    note.style.cssText='margin:auto;width:fit-content;padding:12px 18px;background:#102739;color:white;border-radius:16px;box-shadow:0 4px 18px #0003;font:600 14px/1.5 system-ui;text-align:center';
+    note.textContent='Tu turno · Ver solicitud de ayuda en la bandeja de Browser Bridge';
+    host.attachShadow({mode:'closed'}).append(note);
+    document.documentElement.append(host);
+    setTimeout(()=>host.remove(),7000);
+    return host;
+  }
+  try{
+    const {frameTree}=await session.send('Page.getFrameTree');
+    const {executionContextId}=await session.send('Page.createIsolatedWorld',{
+      frameId:frameTree.frame.id,worldName:'bridge-hint'});
+    const {result}=await session.send('Runtime.callFunctionOn',{executionContextId,functionDeclaration:render.toString()});
+    return async()=>{
+      await session.send('Runtime.callFunctionOn',{objectId:result.objectId,functionDeclaration:'function(){this.remove()}'}).catch(()=>{});
+      await session.detach().catch(()=>{});
+    };
+  }catch(err){await session.detach().catch(()=>{});throw err;}
+}
+
 export async function showHelp(browser,request,label,tools) {
   const panel=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:540,height:550}});
   try {
@@ -217,6 +246,6 @@ export async function showHelp(browser,request,label,tools) {
       }
     },{...request,label});
     await page.bringToFront();
-    return panel;
+    return {page,close:()=>panel.close()};
   } catch(err){await panel.close();throw err;}
 }

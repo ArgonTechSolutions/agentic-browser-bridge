@@ -153,6 +153,7 @@ func main() {
 				menu.AddSubMenuItem(title, "").Click(func() { actions <- prefix + action })
 			}
 			button("Tomar control humano", "lock")
+			button("Ver solicitud de ayuda", "help")
 			button("Devolver control", "share")
 			button("Permitir grabación y envío", "record-yes")
 			button("Rechazar grabación", "record-no")

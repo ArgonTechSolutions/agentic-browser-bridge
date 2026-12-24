@@ -1,5 +1,5 @@
 import {Recorder} from './record.mjs';
-import {point,quietPointer,showHelp} from './assist.mjs';
+import {point,quietPointer,showHelp,hintHelp} from './assist.mjs';
 import {Transfers} from './files.mjs';
 // This process and its browser exist only while the desktop workspace is awake.
 import {readFile,writeFile,rename} from 'node:fs/promises';
@@ -15,11 +15,11 @@ export async function serve(profile, options) {
   const tools = new BrowserTools(control);
   const files=new Transfers();
   const recorder=new Recorder();
-  let help;
+  let help,request,hint;
   const label=process.env.ABB_INSTANCE_LABEL || 'Principal';
   tools.desktopPoint=point;
   tools.blockedPoint=page=>quietPointer(page,'No disponible');
-  const pausePointers=()=>Promise.all(context?.pages().map(page=>quietPointer(page))??[]);
+  const pausePointers=state=>Promise.all(context?.pages().map(page=>quietPointer(page,state))??[]);
   // The tray closes stdin to interrupt an in-flight action. Abort a pending
   // preview immediately instead of allowing its click during shutdown.
   lines.once('close',()=>{
@@ -75,7 +75,20 @@ export async function serve(profile, options) {
         if(name==='local_discard'){await recorder.clear();continue;}
         if(['local_share','local_lock','local_reset','browser_release','browser_request_human'].includes(name))
           await recorder.clear();
+        if(name==='local_help'){
+          // Local tray commands must never produce a reply on the MCP stream.
+          if(request && control.mode==='human'){
+            if(help?.page.isClosed()){await help.close().catch(()=>{});help=undefined;}
+            if(help)await help.page.bringToFront().catch(()=>{});
+            else help=await showHelp(context.browser(),request,label,tools).catch(()=>undefined);
+          }
+          continue;
+        }
         if(name==='local_share'){
+          request=undefined;
+          await hint?.();
+          hint=undefined;
+          await pausePointers(null);
           await help?.close().catch(()=>{});
           help=undefined;
           control.share();
@@ -104,7 +117,7 @@ export async function serve(profile, options) {
           send({content:[{type:'text',text:JSON.stringify(value)}]});
           continue;
         }
-        if(name==='browser_release')files.clear();
+        if(name==='browser_release'){await pausePointers(null);files.clear();}
         validateArgs(name, args);
         if (!context) {
           if (name !== 'browser_wake') throw Error('Call browser_wake first.');
@@ -116,15 +129,21 @@ export async function serve(profile, options) {
         }
         const result = await tools.call(name, args);
         if(name==='browser_request_human'){
-          const request=control.humanRequest;
+          request=control.humanRequest;
           files.clear(true);
           await control.takeHuman('Ayuda solicitada','tray');
-          if(request.tab) {
-            try { await tools.desktopTab(request.tab).bringToFront(); } catch {}
+          const pages=context.pages();
+          let target;
+          if(request.tab){
+            try{target=tools.desktopTab(request.tab);}catch{} // Never substitute a different tab.
+          }else if(pages.length===1)target=pages[0];
+          if(target){
+            await target.bringToFront().catch(()=>{});
+            hint=await hintHelp(target).catch(()=>undefined);
           }
-          help=await showHelp(context.browser(),request,label,tools).catch(()=>undefined);
           result.content[0].text=JSON.stringify({...control.status(),waitingForHuman:true,
-            message:'Human lock active. Only the local tray can return control.',panel:!!help});
+            message:'Human lock active. Open help and return control from the local tray. Refer to the site by name, never by tab ID.',
+            instance:label,panel:false,helpAvailable:true});
         }
         if (name === 'browser_status') {
           result.content[0].text = JSON.stringify({...JSON.parse(result.content[0].text),phase:'running',instance:label,recording:!!recorder.take});
