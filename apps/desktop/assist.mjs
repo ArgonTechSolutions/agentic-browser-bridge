@@ -250,7 +250,10 @@ export async function hintHelp(page,onReview){
     note.style.cssText='margin:auto;width:fit-content;padding:12px 18px;background:#161228;color:#f7f6f7;border-radius:16px;box-shadow:0 4px 18px #0003;font:600 14px/1.5 system-ui;text-align:center';
     note.textContent='Tu turno · Browser Bridge ';
     const review=document.createElement('button');
-    review.textContent='Listo · revisar';
+    const label=document.createElement('span');
+    label.textContent='Listo · revisar';
+    label.style.cssText='position:relative;top:2px';
+    review.append(label);
     review.style.cssText='pointer-events:auto;margin-left:8px;padding:7px 12px;border:0;border-radius:10px;background:#b7b0ff;color:#161228;font:inherit;cursor:pointer';
     note.append(review);
     host.attachShadow({mode:'closed'}).append(note);
