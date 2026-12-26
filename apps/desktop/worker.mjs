@@ -153,12 +153,13 @@ export async function serve(profile, options) {
           request=control.humanRequest;
           completedHandoff=undefined;
           files.clear(true);
-          await control.takeHuman('Ayuda solicitada','tray');
+          await control.takeHuman('Ayuda solicitada','help');
           const pages=context.pages();
           let target;
           if(request.tab){
             try{target=tools.desktopTab(request.tab);}catch{} // Never substitute a different tab.
           }else if(pages.length===1)target=pages[0];
+          phone.previewPage=request.tab&&target&&/^https?:/.test(target.url())?target:undefined;
           if(target){
             await target.bringToFront().catch(()=>{});
             const active=request;

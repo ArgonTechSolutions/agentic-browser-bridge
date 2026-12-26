@@ -272,7 +272,9 @@ restorable range of 320–2560 by 240–2160 CSS pixels.
 Use Listo to restore those dimensions before giving control back to the agent.
 If a resize fails, retry Listo after checking the connection. Recovery from
 the desktop tray bypasses the viewer and its size restoration.
-The viewer can answer an agent help request.
+With desktop alpha12, an agent help request naming a live HTTP(S) tab shows
+that tab alone in read-only mode until the phone takes control. The agent
+remains blocked. Without an explicit live target there is no preview.
 A manual lock from the tray takes precedence. Leaving, logging out or losing
 the phone connection does not grant the agent control. Use the tray to
 recover an abandoned lock.

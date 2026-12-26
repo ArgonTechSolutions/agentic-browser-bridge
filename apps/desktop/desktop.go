@@ -66,6 +66,8 @@ func (d *desktop) run() {
 			d.update("Reconectando…")
 		case mobile:
 			d.update("Control móvil · Agente bloqueado")
+		case waiting && handoff != "":
+			d.update("🟠 Ayuda solicitada · Agente bloqueado")
 		case waiting:
 			d.update("🟠 Bloqueo humano · Tu turno")
 		case worker == nil:
@@ -215,7 +217,9 @@ func (d *desktop) run() {
 			}
 			switch action {
 			case "lock":
-				if worker != nil && !private && (!waiting || mobile) {
+				if worker != nil && !private && (!waiting || mobile || handoff != "") {
+					// A pending preview can be discarded without closing Chrome.
+					preview := handoff != "" && !mobile && pending == "browser_viewer"
 					mobile = false
 					handoff = ""
 					if pending == "permission" || pending == "record-consent" {
@@ -225,7 +229,11 @@ func (d *desktop) run() {
 						deadline = nil
 						pending = ""
 					}
-					if pending != "" {
+					if preview {
+						reply(id, result("Human lock active.", true))
+						id = ""
+						pending = "discard-viewer"
+					} else if pending != "" {
 						// Stop an in-flight browser action before showing the lock, never forward
 						// its response or treat the next command as a retry.
 						reply(id, result("Interrupted by human lock. Outcome unknown.", true))
@@ -510,6 +518,9 @@ func (d *desktop) run() {
 			name := pending
 			pending = ""
 			deadline = nil
+			if name == "discard-viewer" {
+				continue
+			}
 			if private {
 				if r.IsError {
 					sleep()

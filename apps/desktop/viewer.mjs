@@ -2,17 +2,20 @@
 // Never send CDP, the desktop, the OS clipboard, or arbitrary key combinations.
 export class Phone {
   controller;
+  previewPage;
   until=0;
-  clear(){this.controller=undefined;this.until=0;}
+  clear(){this.controller=undefined;this.previewPage=undefined;this.until=0;}
   owns({viewer}){return !!viewer && viewer===this.controller && Date.now()<this.until;}
   async run(args,tools,control,request,{take,share}){
     const {op,tab,viewer,until}=args;
     const now=Date.now();
     if(!viewer || !Number.isSafeInteger(until) || until<=now) throw Error('Expired');
+    const awaitingHelp=control.lockSource==='help'&&request&&!this.controller;
     if(op==='take'){
-      if(control.mode==='human' && !request && control.lockSource!=='phone')throw Error('Local lock');
+      if(control.mode==='human' && !awaitingHelp && control.lockSource!=='phone')throw Error('Local lock');
       if(this.controller && !this.owns(args) && this.until>now)throw Error('Busy');
       await take();
+      this.previewPage=undefined;
       this.controller=viewer;
       this.until=until;
       return {mine:true};
@@ -23,13 +26,19 @@ export class Phone {
       await share();
       return {shared:true};
     }
-    if(control.mode==='human' && !mine) {
-      return {locked:true,help:request?.reason,canTake:!this.controller || this.until<=now};
+    const preview=control.mode==='human'&&!mine;
+    if(preview&&!awaitingHelp){
+      return {locked:true,canTake:control.lockSource==='phone'&&this.until<=now};
     }
     if(op==='frame'){
-      await tools.pages(AbortSignal.timeout(3000));
-      const tabs=tools.liveTabs();
-      let id=tab;
+      // Before takeover only the exact page selected at handoff may be viewed.
+      // Never honor a different viewer-supplied ID or fall back to another tab.
+      if(!preview)await tools.pages(AbortSignal.timeout(3000));
+      const tabs=preview?tools.liveTabs().filter(t=>t.tab===request.tab):tools.liveTabs();
+      let id=preview?request.tab:tab;
+      if(preview&&(!this.previewPage||!tabs.length||tools.desktopTab(id)!==this.previewPage)){
+        return {locked:true,help:request.reason,canTake:true};
+      }
       if(!id)id=tabs.find(t=>t.tab===request?.tab)?.tab ?? tabs.at(-1)?.tab;
       const meta={mine,tabs,help:request?.reason,steps:request?.steps?.map(s=>s.text)};
       if(!id || !tabs.some(t=>t.tab===id))return meta;

@@ -10,6 +10,41 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright-core';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
 import {viewerArgs,viewerHandler} from '../apps/gateway/viewer.js';
+import {Phone} from '../apps/desktop/viewer.mjs';
+
+test('a help preview is live, read-only and pinned to the original page',async()=>{
+  const phone=new Phone(),control={mode:'human',lockSource:'help'};
+  const request={tab:7,reason:'Check the page'};
+  let frames=0;
+  const target={screenshot:async()=>Buffer.from(String(++frames))};
+  const tools={
+    liveTabs:()=>[{tab:7,site:'wanted.example'},{tab:8,site:'other.example'}],
+    desktopTab:id=>{assert.equal(id,7);return target;}
+  };
+  const run=(op,viewer='phone')=>phone.run({op,tab:8,viewer,until:Date.now()+60000},tools,control,request,
+    {take:async()=>{control.lockSource='phone';}});
+  assert.ok((await run('frame')).locked); // no page pinned
+  phone.previewPage=target;
+  const first=await run('frame');
+  assert.deepEqual(first.tabs,[{tab:7,site:'wanted.example'}]);
+  assert.equal(first.tab,7);assert.equal(first.mine,false);
+  assert.notEqual((await run('frame')).image,first.image);
+  for(const op of ['tap','text','key','scroll','resize','open','navigate','close','share']){
+    await assert.rejects(run(op),/Take control first/);
+  }
+  tools.desktopTab=()=>({}); // replaced page, even with the same ID
+  assert.ok((await run('frame')).locked);
+  tools.liveTabs=()=>[{tab:8,site:'other.example'}];
+  assert.ok((await run('frame')).locked);
+  control.lockSource='tray';
+  assert.deepEqual(await run('frame'),{locked:true,canTake:false});
+  await assert.rejects(run('take'),/Local lock/);
+  control.lockSource='help';
+  await run('take');
+  assert.deepEqual(await run('frame','second'),{locked:true,canTake:false});
+  await assert.rejects(run('take','second'),/Busy/);
+  assert.equal(frames,2);
+});
 
 test('viewer command allowlist',()=>{
   for(const args of [{op:'browser_files'},{op:'key',tab:1,key:'Control+O'},{op:'open',url:'file:///etc'},{op:'tap',tab:1,x:-1,y:1}]){
@@ -224,8 +259,20 @@ test('mobile OIDC, IAM, desktop, takeover, input and return',{timeout:60000},asy
   t.diagnostic('Restored viewport '+await frame.evaluate(i=>i.naturalWidth+'x'+i.naturalHeight));
   assert.ok(await page.locator('#address').isDisabled());
   assert.ok(await page.locator('#keys').isHidden());
-  await agent('browser_request_human',{reason:'Verifica la página'});
-  await page.locator('#help').waitFor();await shot('help');
+  const requested=JSON.parse(tabs.content[0].text)[0].tab;
+  await agent('browser_open',{url:target+'/other'});
+  await page.locator('#count').filter({hasText:'2'}).waitFor();
+  await click('tabs');await page.locator('#sites button').last().click();
+  await frame.waitFor();
+  await agent('browser_request_human',{tab:requested,reason:'Verifica la página'});
+  await page.locator('#help').waitFor();await viewport(original);await shot('help');
+  assert.equal(await page.textContent('#state'),'Solo lectura');
+  assert.equal(await page.textContent('#count'),'1');
+  assert.equal(await page.locator('#sites button').first().getAttribute('value'),String(requested));
+  assert.ok(await page.locator('#address').isDisabled());
+  assert.ok(await page.locator('#keys').isHidden());
+  assert.ok((await agent('browser_tabs')).isError);
+  assert.ok((await agent('browser_screenshot',{tab:requested})).isError);
   await click('control');await fit();await click('control');
   await page.locator('#keys').waitFor({state:'hidden'});
   await viewport(original);
@@ -237,9 +284,12 @@ test('mobile OIDC, IAM, desktop, takeover, input and return',{timeout:60000},asy
   await page.locator('#empty').filter({hasText:'Sin pestañas'}).waitFor();
   await page.selectOption('#slot','0');await page.locator('#frame').waitFor();
   await local('/call',{device,instance,name:'browser_release',args:{}});
+  await agent('browser_request_human',{tab:requested,reason:'Local lock overrides this preview'});
+  await page.locator('#help').waitFor();await frame.waitFor();
   pc.stdin.write('lock\n');
   await page.locator('#frame').waitFor({state:'hidden'});
   assert.ok(await page.locator('#control').isHidden());
+  assert.ok(await page.locator('#help').isHidden());
   denied=true;
   await click('exit');await page.locator('#message').filter({hasText:'sin acceso'}).waitFor();
   denied=false;

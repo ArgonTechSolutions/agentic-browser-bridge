@@ -6,8 +6,8 @@ The tray is a native Go process. It keeps an outbound WSS connection while linke
 
 First [check the private WSS route from the device](device-network.md). Tailscale is optional. The tray requires a trusted TLS certificate even on a LAN.
 
-- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha11-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
-- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha11-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Verify the initial installer against an independently trusted SHA-256 or the signed manifest. Ed25519 covers the release manifest. Windows Authenticode and pacman package signatures remain separate.
+- Windows x64 requires Google Chrome Stable and Windows PowerShell. Run `BrowserBridge-Setup-alpha12-x64.exe` in your normal session. The per-user installer bundles Node and installs a Start menu shortcut and a login entry. The silent installer skips opening the app.
+- Arch Linux x86_64 uses Google Chrome Stable (`/opt/google/chrome/chrome`, installed separately), Node 24+, Zenity, libsecret, an unlocked Secret Service and a StatusNotifier tray. Install with `sudo pacman -U ./browser-bridge-0.1.0alpha12-1-x86_64.pkg.tar.zst` and open Browser Bridge from the applications menu. A desktop that does not honor XDG autostart needs its own login rule for `browser-bridge --startup`. Verify the initial installer against an independently trusted SHA-256 or the signed manifest. Ed25519 covers the release manifest. Windows Authenticode and pacman package signatures remain separate.
 
 Use **Actualizaciones → Buscar en GitHub** in the tray to check the public
 [desktop releases](https://github.com/ArgonTechSolutions/agentic-browser-bridge/releases).
@@ -86,7 +86,7 @@ Session permission covers both directions for the active desktop browser, includ
 
 ## Build and verify
 
-Use the root npm lockfile, Linux x64, Go 1.27.5, NSIS 3, OpenSSL 3, Python 3, bsdtar with zstd and a verified Windows x64 Node 24 distribution. Point `NODE_WIN_DIR` at the directory with node.exe and LICENSE. Run `apps/desktop/build.sh` from the checkout. Outputs and checksums are in `work/desktop/dist-alpha11`. Building embeds only `apps/desktop/release.pub`. Verify both installer and ZIP
+Use the root npm lockfile, Linux x64, Go 1.27.5, NSIS 3, OpenSSL 3, Python 3, bsdtar with zstd and a verified Windows x64 Node 24 distribution. Point `NODE_WIN_DIR` at the directory with node.exe and LICENSE. Run `apps/desktop/build.sh` from the checkout. Outputs and checksums are in `work/desktop/dist-alpha12`. Building embeds only `apps/desktop/release.pub`. Verify both installer and ZIP
 digests against the generated manifest before signing. Keep the encrypted
 private key on the signing workstation, outside the checkout and CI. Review the
 product, tag, expiry (90 days) and all four digests on that workstation. Sign
@@ -172,9 +172,15 @@ File transfer permission and account linking still have separate confirmations.
    for editing. Keep raw takes outside the repository. Review before sharing.
    This integration does not change Capture preferences or post to a PR.
 
-## Mobile control (alpha11)
+## Mobile control (alpha11 and later)
 
 See the [mobile viewer](shared-gateway.md#mobile-viewer). A phone can take over
 a shared tab or respond to a help request. A manual tray lock blocks phone
 access too. Taking control cancels recordings and file grants. Only return
 control after closing any sensitive pages. Use Pause or Private to disconnect.
+
+Starting in alpha12, include the live tab ID in `browser_request_human` for a
+read-only preview on the signed-in phone. Only the requested tab is visible
+while the agent waits. Closing that tab, taking control on another phone or
+using the local tray lock ends the preview. Agents cannot read or interact
+with the page during this handoff.
