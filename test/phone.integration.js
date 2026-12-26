@@ -121,7 +121,11 @@ test('mobile OIDC, IAM, desktop, takeover, input and return',{timeout:60000},asy
     main{padding:32px 20px;max-width:720px;margin:auto}input{width:100%;box-sizing:border-box;border:1px solid #ccc;padding:15px;border-radius:10px}
     small{color:#6454bd}h1{margin:8px 0 32px;font-size:32px;letter-spacing:-1px}</style>
     <header><b>Agenda</b></header><main><small>Mi espacio</small><h1>Próximas reuniones</h1>
-    <input placeholder="Buscar reuniones" oninput="document.title=this.value"></main>`));
+    <input placeholder="Buscar reuniones" oninput="document.title=this.value"></main>
+    <script>document.addEventListener('click',event=>{
+      if(event.clientY>innerHeight-70&&[document.body,document.documentElement].includes(event.target))
+        document.title='Bottom tap';
+    });</script>`));
   const listen=async s=>{s.listen(0,'127.0.0.1');await once(s,'listening');return '127.0.0.1:'+s.address().port;};
   const issuer='https://'+await listen(provider),target='http://'+await listen(site);
   const temp=http.createServer(),host=await listen(temp);
@@ -266,6 +270,19 @@ test('mobile OIDC, IAM, desktop, takeover, input and return',{timeout:60000},asy
   await frame.waitFor();
   await agent('browser_request_human',{tab:requested,reason:'Verifica la página'});
   await page.locator('#help').waitFor();await viewport(original);await shot('help');
+  const assertCleanPage=async()=>assert.ok(await frame.evaluate(image=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
+    const ctx=canvas.getContext('2d');
+    ctx.drawImage(image,0,0);
+    // The entire lower strip is the light page background. A local hint,
+    // a blackout mask or a substitute control would cover part of it.
+    const pixels=ctx.getImageData(0,canvas.height-85,canvas.width,85).data;
+    return pixels.every(value=>value>235);
+  }),'Only the page should be visible in the bottom of the remote frame');
+  await assertCleanPage();
+  assert.equal(await page.textContent('#control'),'Tomar control');
+  assert.equal(await page.textContent('#request'),'Verifica la página');
   assert.equal(await page.textContent('#state'),'Solo lectura');
   assert.equal(await page.textContent('#count'),'1');
   assert.equal(await page.locator('#sites button').first().getAttribute('value'),String(requested));
@@ -273,9 +290,16 @@ test('mobile OIDC, IAM, desktop, takeover, input and return',{timeout:60000},asy
   assert.ok(await page.locator('#keys').isHidden());
   assert.ok((await agent('browser_tabs')).isError);
   assert.ok((await agent('browser_screenshot',{tab:requested})).isError);
-  await click('control');await fit();await click('control');
+  await click('control');await fit();await assertCleanPage();await shot('help-control');
+  assert.equal(await page.textContent('#control'),'Listo');
+  const box=await frame.boundingBox();
+  await frame.tap({position:{x:box.width/2+92,y:box.height-51}});
+  await delay(350);
+  await click('control');
   await page.locator('#keys').waitFor({state:'hidden'});
   await viewport(original);
+  const afterHelp=JSON.parse((await agent('browser_tabs')).content[0].text);
+  assert.equal(afterHelp.find(t=>t.tab===requested).title,'Bottom tap');
   const instance='12345678-9012-3456-7890-123456789012';
   const child=await local('/call',{device,instance,create:true,name:'browser_wake',args:{}});
   assert.equal(JSON.parse(child.content[0].text).instance,'Hilo 1');

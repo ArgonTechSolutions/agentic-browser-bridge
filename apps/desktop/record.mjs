@@ -1,4 +1,5 @@
 import {chunkSize,limit,size} from '../files.js';
+import {hasLocalHint} from './assist.mjs';
 
 // One approved document, no desktop/audio/keyboard capture. Frames stay
 // bounded in memory until the authenticated gateway finishes the transfer.
@@ -19,6 +20,7 @@ export class Recorder {
   }
   async start(page) {
     if(this.take)throw Error('Recording active.');
+    if(hasLocalHint(page))throw Error('Finish the help request before recording.');
     if(!/^https?:/.test(page.url()))throw Error('Record an HTTP(S) page.');
     await this.clear();
     await page.bringToFront();

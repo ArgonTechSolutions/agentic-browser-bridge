@@ -1,6 +1,7 @@
 import test from 'node:test';
 import {chromium} from 'playwright-core';
-import {point,scrollPointer,quietPointer,hintHelp,showHelp} from '../apps/desktop/assist.mjs';
+import {point,scrollPointer,quietPointer,hintHelp,showHelp,viewerFrame,hasLocalHint} from '../apps/desktop/assist.mjs';
+import {Recorder} from '../apps/desktop/record.mjs';
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -54,7 +55,15 @@ test('help hint leaves the site in front and instructions are isolated on demand
   const page=await browser.newPage();
   await page.setContent('<button>Continue</button>');
   let review=false,ready=false;
+  const clean=await page.screenshot();
   const dismiss=await hintHelp(page,()=>{review=true;});
+  const desktop=await page.screenshot();
+  assert.ok(!desktop.equals(clean));
+  assert.ok((await viewerFrame(page)).equals(clean));
+  assert.ok((await page.screenshot()).equals(desktop));
+  await assert.rejects(viewerFrame(page,{clip:{x:0,y:0,width:0,height:0}}));
+  assert.ok((await page.screenshot()).equals(desktop));
+  await assert.rejects(new Recorder().start(page),/help request/);
   const bounds=await page.locator('html > div').boundingBox();
   await page.mouse.click(bounds.x+bounds.width/2+110,bounds.y+bounds.height/2);
   await sleep(100);
@@ -72,8 +81,14 @@ test('help hint leaves the site in front and instructions are isolated on demand
   assert.equal(ready,true);
   await help.close();
   await dismiss();
+  assert.equal(hasLocalHint(page),false);
   assert.equal(await page.locator('html > div').count(),0);
   assert.equal(browser.contexts().length,1);
+  const stale=await hintHelp(page);
+  await page.goto('data:text/html,<p>Next document</p>');
+  assert.equal(hasLocalHint(page),false);
+  assert.ok((await viewerFrame(page)).equals(await page.screenshot()));
+  await stale();
 });
 
 for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop pairing, sleeping, wake, private takeover, release and re-wake', {timeout:60000},async t=>{
@@ -258,6 +273,17 @@ for (const shared of [false,true]) test((shared?'shared':'personal')+' desktop p
     await until(()=>log.includes('Grabar pestaña'));
     pc.stdin.write('record-yes\n');
     assert((await discarded).recording);
+    const helpDuringTake=await call('browser_request_human',{tab,reason:'Discard the take before showing help'});
+    assert.ok(helpDuringTake.humanLock);
+    assert((await agent.callTool({name:'browser_record_start',arguments:{tab}})).isError);
+    pc.stdin.write('share\n');
+    await until(async()=>!(await call('browser_status')).humanLock);
+    assert((await agent.callTool({name:'browser_record_stop',arguments:{}})).isError);
+    log=log.replaceAll('Grabar pestaña','previous');
+    const lockTake=call('browser_record_start',{tab});
+    await until(()=>log.includes('Grabar pestaña'));
+    pc.stdin.write('record-yes\n');
+    assert((await lockTake).recording);
     pc.stdin.write('lock\n');
     await until(async()=>(await call('browser_status')).humanLock);
     pc.stdin.write('share\n');

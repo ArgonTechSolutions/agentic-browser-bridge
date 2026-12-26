@@ -239,6 +239,21 @@ export async function point(page,box,recording=false,participant=agent,guide=fal
     }
   } catch(err){await close();throw err;}
 }
+// The worker serializes frames, input and handoff. Only the hint in this
+// document's isolated world is suppressed, never site content or the cursor.
+const localHints=new WeakMap();
+export function hasLocalHint(page){return localHints.has(page);}
+export async function viewerFrame(page,options){
+  const visible=localHints.get(page);
+  if(!visible)return page.screenshot(options);
+  try {
+    await visible(false);
+    return await page.screenshot(options);
+  } finally {
+    await visible(true);
+  }
+}
+
 // The site hint can only open the offline panel, never return control.
 // Instructions and all control actions remain outside the site.
 export async function hintHelp(page,onReview){
@@ -257,25 +272,46 @@ export async function hintHelp(page,onReview){
     review.style.cssText='pointer-events:auto;margin-left:8px;padding:7px 12px;border:0;border-radius:10px;background:#b7b0ff;color:#161228;font:inherit;cursor:pointer';
     note.append(review);
     host.attachShadow({mode:'closed'}).append(note);
+    const clicked=Promise.withResolvers(),closed=Promise.withResolvers();
+    review.onclick=e=>{if(e.isTrusted)clicked.resolve(true);};
+    const remove=()=>{
+      clearTimeout(timer);
+      removeEventListener('pagehide',remove);
+      host.remove();
+      clicked.resolve(false);
+      closed.resolve();
+    };
+    const timer=setTimeout(remove,30000);
+    addEventListener('pagehide',remove);
     document.documentElement.append(host);
-    const clicked=new Promise(resolve=>{
-      review.onclick=e=>{if(e.isTrusted)resolve(true);};
-      setTimeout(()=>{host.remove();resolve(false);},30000);
-    });
-    return {clicked,remove:()=>host.remove()};
+    return {clicked:clicked.promise,closed:closed.promise,remove,visible:on=>{note.style.opacity=on?'':'0';}};
   }
   try{
     const {frameTree}=await session.send('Page.getFrameTree');
     const {executionContextId}=await session.send('Page.createIsolatedWorld',{
       frameId:frameTree.frame.id,worldName:'bridge-hint'});
     const {result}=await session.send('Runtime.callFunctionOn',{executionContextId,functionDeclaration:render.toString()});
+    if(!result.objectId)throw Error('Help hint unavailable.');
+    const visible=async on=>{
+      const reply=await session.send('Runtime.callFunctionOn',{objectId:result.objectId,
+        functionDeclaration:'function(on){this.visible(on)}',arguments:[{value:on}]});
+      if(reply.exceptionDetails)throw Error('Cannot isolate help hint.');
+    };
+    localHints.set(page,visible);
+    const close=async()=>{
+      if(localHints.get(page)!==visible)return;
+      localHints.delete(page);
+      await session.detach().catch(()=>{});
+    };
+    session.send('Runtime.callFunctionOn',{objectId:result.objectId,awaitPromise:true,
+      functionDeclaration:'function(){return this.closed}'}).then(close,close);
     if(onReview)session.send('Runtime.callFunctionOn',{objectId:result.objectId,awaitPromise:true,
       functionDeclaration:'function(){return this.clicked}'}).then(({result})=>{
         if(result.value===true)onReview();
       }).catch(()=>{});
     return async()=>{
       await session.send('Runtime.callFunctionOn',{objectId:result.objectId,functionDeclaration:'function(){this.remove()}'}).catch(()=>{});
-      await session.detach().catch(()=>{});
+      await close();
     };
   }catch(err){await session.detach().catch(()=>{});throw err;}
 }

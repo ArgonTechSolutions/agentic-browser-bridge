@@ -1,3 +1,5 @@
+import {viewerFrame} from './assist.mjs';
+
 // One controller per worker. Input targets the exact live page the phone saw.
 // Never send CDP, the desktop, the OS clipboard, or arbitrary key combinations.
 export class Phone {
@@ -43,7 +45,7 @@ export class Phone {
       const meta={mine,tabs,help:request?.reason,steps:request?.steps?.map(s=>s.text)};
       if(!id || !tabs.some(t=>t.tab===id))return meta;
       const page=tools.desktopTab(id);
-      const frame=await page.screenshot({type:'jpeg',quality:60,scale:'css',timeout:3000});
+      const frame=await viewerFrame(page,{type:'jpeg',quality:60,scale:'css',timeout:3000});
       if(frame.length>4*1024*1024)throw Error('Frame too large');
       return {...meta,tab:id,image:frame.toString('base64')};
     }

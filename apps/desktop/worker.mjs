@@ -23,6 +23,10 @@ export async function serve(profile, options) {
   tools.desktopScroll=scrollPointer;
   tools.blockedPoint=page=>quietPointer(page,'No disponible');
   const pausePointers=state=>Promise.all(context?.pages().map(page=>quietPointer(page,state))??[]);
+  const dismissHint=async()=>{
+    await hint?.();
+    hint=undefined;
+  };
   // The tray closes stdin to interrupt an in-flight action. Abort a pending
   // preview immediately instead of allowing its click during shutdown.
   lines.once('close',()=>{
@@ -96,8 +100,7 @@ export async function serve(profile, options) {
           phone.clear();
           completedHandoff=request?.id;
           request=undefined;
-          await hint?.().catch(()=>{});
-          hint=undefined;
+          await dismissHint();
           await pausePointers(null).catch(()=>{});
           await help?.close().catch(()=>{});
           help=undefined;
@@ -108,6 +111,8 @@ export async function serve(profile, options) {
         if(name==='browser_viewer'){
           const data=await phone.run(args,tools,control,request,{share,take:async()=>{
             await recorder.clear();
+            // A phone tap must reach the page behind the desktop-only button.
+            await dismissHint();
             files.clear(true);
             await pausePointers('Control móvil');
             await control.takeHuman('Control móvil','phone');
@@ -117,6 +122,7 @@ export async function serve(profile, options) {
         }
         if(name==='local_lock'){
           phone.clear();
+          await dismissHint();
           files.clear(true);
           await control.takeHuman('Control local','tray');
           continue;
