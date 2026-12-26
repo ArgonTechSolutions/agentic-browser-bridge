@@ -58,6 +58,13 @@ export function makeViewer(config,url,dispatch){
 export function viewerHandler(origin,auth,dispatch){
   const assets=new Map([...paths].map(([path,[type,file]])=>[path,{type,data:readFileSync(new URL(file,import.meta.url))}]));
   const inFlight=new Set();
+  // Keep dimensions only, for the life of this phone's control of one browser.
+  // A reload can resume the same session without persisting anything on the phone.
+  const viewports=new Map();
+  function forget(key){
+    clearTimeout(viewports.get(key)?.timer);
+    viewports.delete(key);
+  }
   return async(req,res)=>{
     const json=(status,data)=>res.writeHead(status,{'Content-Type':'application/json'}).end(JSON.stringify(data));
     const set=(value,age)=>res.setHeader('Set-Cookie',cookie+'='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+age);
@@ -91,6 +98,8 @@ export function viewerHandler(origin,auth,dispatch){
       if(body.op==='logout'){
         set('',0);
         await auth('/logout',header);
+        const viewer=digest(token);
+        for(const [key,entry] of viewports)if(entry.viewer===viewer)forget(key);
         return json(200,{});
       }
       const {owner,check,until}=await auth('/viewer',header);
@@ -105,7 +114,44 @@ export function viewerHandler(origin,auth,dispatch){
         const args=viewerArgs(body);
         if(typeof body.device!=='string'||body.device.length!==36)fail();
         const slot=integer(body.slot,0,3);
-        const data=await dispatch({owner,check,device:body.device,slot,binding:body.binding,args:{...args,viewer,until}});
+        const send=command=>dispatch({owner,check,device:body.device,slot,binding:body.binding,args:{...command,viewer,until}});
+        const key=JSON.stringify([viewer,body.device,slot,slot?body.binding:null]);
+        const sizes=viewports.get(key)?.tabs;
+        // A resize also focuses the page. Restore the selected tab last, while
+        // the desktop still blocks the agent. Every send rechecks IAM and lock.
+        if(args.op==='share'&&sizes?.size){
+          const order=[...sizes.keys()].sort((a,b)=>Number(a===body.tab)-Number(b===body.tab));
+          for(const tab of order){
+            const {width,height}=sizes.get(tab);
+            const result=await send({op:'resize',tab,width,height});
+            if(result.unavailable)return json(200,{restoreFailed:true});
+          }
+        }
+        // The viewer measures the original CSS pixels from the live frame.
+        // Restore is constrained by exactly the same limits as an ordinary resize.
+        const original=args.op==='resize'&&body.original
+          ? viewerArgs({op:'resize',tab:args.tab,width:body.original.width,height:body.original.height})
+          : undefined;
+        const data=await send(args);
+        if(!data.unavailable){
+          if(args.op==='resize'&&original){
+            if(!sizes){
+              const timer=setTimeout(()=>forget(key),Math.max(0,until-Date.now()));
+              timer.unref();
+              viewports.set(key,{viewer,tabs:new Map(),timer});
+            }
+            const tabs=viewports.get(key).tabs;
+            const {width,height}=tabs.get(args.tab)??original;
+            tabs.set(args.tab,{width,height,manual:body.auto!==true});
+          }
+          if(args.op==='close')sizes?.delete(args.tab);
+          if(args.op==='frame'&&data.mine&&sizes){
+            const live=new Set(data.tabs.map(t=>t.tab));
+            for(const tab of sizes.keys())if(!live.has(tab))sizes.delete(tab);
+            if(sizes.get(data.tab)?.manual)data.manualSize=true;
+          }
+          if(data.shared||(args.op==='frame'&&!data.mine))forget(key);
+        }
         return json(200,data);
       }catch{return json(409,{});}
       finally{inFlight.delete(viewer);}

@@ -260,8 +260,19 @@ Choose a computer and instance. Refresh the computer list to find new threads.
 Wake a sleeping browser explicitly. Frames show a single live HTTP(S) tab,
 sampled about once a second while the viewer is visible. Use Ampliar for
 local panning. In fitted mode take control to tap, scroll, send text to the
-focused field, navigate, open tabs and change viewport dimensions. Use Listo
-to hand back to the agent. The viewer can answer an agent help request.
+focused field, navigate, open tabs and change viewport dimensions.
+
+When you take control on a phone, each tab you visit fits the available space
+and follows rotation. The keyboard and local zoom do not change the remote
+size. A custom size overrides automatic fitting until you choose Este móvil.
+The gateway keeps the original dimensions per tab in memory for that session,
+including across page reloads. Automatic fitting skips sizes outside the
+restorable range of 320–2560 by 240–2160 CSS pixels.
+
+Use Listo to restore those dimensions before giving control back to the agent.
+If a resize fails, retry Listo after checking the connection. Recovery from
+the desktop tray bypasses the viewer and its size restoration.
+The viewer can answer an agent help request.
 A manual lock from the tray takes precedence. Leaving, logging out or losing
 the phone connection does not grant the agent control. Use the tray to
 recover an abandoned lock.

@@ -2,7 +2,7 @@ const $=id=>document.getElementById(id);
 let device,bindings,slot=0,tab,mine=false,epoch=0,timer,loginTimer,busy=false,drag;
 const frame=$('frame'),screenBox=$('screen');
 const viewer=$('viewer'),address=$('address');
-let sites=[],newTab=false,messageTimer;
+let sites=[],newTab=false,messageTimer,lastFit;
 function clearFrame(){
   frame.hidden=true;frame.removeAttribute('src');$('placeholder').hidden=false;
   $('empty').textContent='Sin imagen';$('fit').hidden=true;drag=undefined;
@@ -93,7 +93,7 @@ $('logout').onclick=async()=>{
 };
 $('exit').onclick=$('refresh').onclick=devices;
 function reset(){
-  epoch++;clearTimeout(timer);tab=undefined;mine=false;clearFrame();clearInput();clearSites();
+  epoch++;clearTimeout(timer);tab=undefined;mine=false;lastFit=undefined;clearFrame();clearInput();clearSites();
   $('control').hidden=$('wake').hidden=$('dock').hidden=$('help').hidden=true;
   $('help').open=false;$('state').textContent='Conectando…';
   $('slot').hidden=$('slot').length<=1;
@@ -107,6 +107,38 @@ function schedule(delay=750){
 function fitHint(){
   $('fit').hidden=!mine||frame.hidden||!frame.naturalWidth||screenBox.classList.contains('zoom')||
     screenBox.clientHeight-frame.clientHeight<140||!$('keyboard').hidden||viewer.classList.contains('editing');
+}
+function phoneSize(){
+  return {width:Math.max(320,Math.min(2560,screenBox.clientWidth)),
+    height:Math.max(240,Math.min(2160,screenBox.clientHeight))};
+}
+function originalSize(){
+  const {naturalWidth:width,naturalHeight:height}=frame;
+  if(width>=320&&width<=2560&&height>=240&&height<=2160)return {width,height};
+}
+// Fit on takeover, tab changes and rotation. Height-only changes (the software
+// keyboard, browser chrome or a help panel) must not reflow the remote page.
+async function adapt(data,id){
+  if(!mine||!data.image||data.manualSize||!matchMedia('(pointer:coarse)').matches||
+    !$('keyboard').hidden||viewer.classList.contains('editing')||$('menu').open||$('switcher').open||
+    (window.visualViewport&&window.visualViewport.scale!==1))return;
+  const {width,height}=phoneSize();
+  const key=tab+':'+width;
+  if(lastFit===key)return;
+  await frame.decode();
+  if(id!==epoch||document.hidden||busy!=='frame')return;
+  const original=originalSize();
+  lastFit=key;
+  if(!original||(original.width===width&&original.height===height))return;
+  clearFrame();$('empty').textContent='Ajustando al móvil…';
+  try{
+    const reply=await api({op:'resize',device,slot,binding:bindings[slot],tab,width,height,original,auto:true});
+    if(reply.unavailable)throw Error();
+    if(id===epoch)zoom(false);
+  }catch{
+    if(id===epoch)error(Error('No se pudo ajustar la pestaña. Puedes reintentar desde Opciones.'));
+  }
+  return true;
 }
 // Some mobile browsers shrink only the visual viewport for the software keyboard.
 window.visualViewport?.addEventListener('resize',()=>{
@@ -139,7 +171,7 @@ function showSites(rows){
 function render(data){
   const wasMine=mine;
   mine=!!data.mine;
-  if(wasMine!==mine)clearInput();
+  if(wasMine!==mine){lastFit=undefined;clearInput();}
   viewer.classList.toggle('active',mine);
   $('control').hidden=!!data.unavailable||(data.locked&&!data.canTake);
   $('control').textContent=mine?'Listo':'Tomar control';
@@ -167,6 +199,7 @@ function render(data){
 }
 async function run(op,fields={}){
   const id=epoch,target=tab;
+  let next=op==='frame'?750:60;
   if(busy){
     if(op==='frame'){schedule(150);return;}
     if(!mine&&!['take','wake'].includes(op))return;
@@ -175,12 +208,21 @@ async function run(op,fields={}){
     busy='waiting';
     while(busy && id===epoch)await new Promise(resolve=>setTimeout(resolve,30));
     if(id!==epoch||tab!==target||document.hidden||(!mine&&!['wake','take'].includes(op)))return;
+    if(frame.hidden&&['tap','scroll'].includes(op))return;
   }
   clearTimeout(timer);busy=op;
+  if(op==='share'){
+    $('control').disabled=true;
+    $('state').textContent='Devolviendo el control…';
+  }
   try{
     const data=await api({op,device,slot,binding:bindings[slot],tab,...fields});
     if(id!==epoch || document.hidden)return;
-    if(op==='frame')render(data);
+    if(op==='frame'){
+      render(data);
+      if(await adapt(data,id))next=0;
+    }
+    else if(data.restoreFailed)throw Error('No se pudo restaurar el tamaño. Conservas el control. Vuelve a pulsar Listo.');
     else if(data.unavailable)throw Error('Acción no disponible. Comprueba la pestaña.');
     else{
       if(op==='open'||op==='navigate'){
@@ -201,7 +243,10 @@ async function run(op,fields={}){
         $('state').textContent='Sin conexión';$('empty').textContent=e.message;
       }else error(e);
     }
-  }finally{busy=false;if(id===epoch)schedule(op==='frame'?750:60);}
+  }finally{
+    if(op==='share')$('control').disabled=false;
+    busy=false;if(id===epoch)schedule(next);
+  }
 }
 $('slot').onchange=()=>{slot=Number($('slot').value);reset();};
 $('wake').onclick=()=>run('wake');
@@ -289,15 +334,19 @@ $('keyboard').onsubmit=async e=>{
   if(text&&await run('text',{text})&&$('text').value===text)keyboard(false);
 };
 const size=(w,h)=>{$('width').value=w;$('height').value=h;$('resize').requestSubmit();};
-$('fit').onclick=$('phone').onclick=()=>size(Math.max(320,Math.min(2560,screenBox.clientWidth)),Math.max(240,Math.min(2160,screenBox.clientHeight)));
+$('fit').onclick=$('phone').onclick=()=>resize(phoneSize(),true);
 $('desktop').onclick=()=>size(1280,720);
 $('rotate').onclick=()=>size($('height').value,$('width').value);
-$('resize').onsubmit=async e=>{
-  e.preventDefault();
-  if(await run('resize',{width:+$('width').value,height:+$('height').value})){
+$('resize').onsubmit=e=>{
+  e.preventDefault();resize({width:+$('width').value,height:+$('height').value},false);
+};
+async function resize(dimensions,auto){
+  if(frame.hidden)return;
+  if(await run('resize',{...dimensions,original:originalSize(),auto})){
+    lastFit=auto?tab+':'+dimensions.width:undefined;
     $('menu').close();zoom(false);
   }
-};
+}
 frame.onwheel=e=>{
   if(!mine||screenBox.classList.contains('zoom'))return;
   e.preventDefault();

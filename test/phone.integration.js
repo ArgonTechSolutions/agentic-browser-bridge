@@ -9,13 +9,53 @@ import https from 'node:https';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright-core';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
-import {viewerArgs} from '../apps/gateway/viewer.js';
+import {viewerArgs,viewerHandler} from '../apps/gateway/viewer.js';
 
 test('viewer command allowlist',()=>{
   for(const args of [{op:'browser_files'},{op:'key',tab:1,key:'Control+O'},{op:'open',url:'file:///etc'},{op:'tap',tab:1,x:-1,y:1}]){
     assert.throws(()=>viewerArgs(args));
   }
   assert.deepEqual(viewerArgs({op:'take',viewer:'fake'}),{op:'take'});
+});
+
+test('handback restores each live tab in its own instance before sharing and fails closed',async()=>{
+  const host='viewer.example',origin='https://'+host;
+  const calls=[];
+  let failRestore=false;
+  const handler=viewerHandler(origin,async()=>({owner:'alice',until:Date.now()+60000}),async({args})=>{
+    const {op,tab,width,height}=args;
+    calls.push([op,tab,width,height]);
+    if(op==='frame')return {mine:true,tabs:[{tab:1},{tab:2}],tab};
+    if(op==='resize'&&failRestore&&tab===1)return {unavailable:true};
+    return op==='share'?{shared:true}:{};
+  });
+  const call=async(body,slot=0)=>{
+    const req={method:'POST',url:'/viewer/api',headers:{host,origin,'content-type':'application/json',cookie:'__Host-abb-viewer=fixture'},
+      async *[Symbol.asyncIterator](){yield Buffer.from(JSON.stringify({device:'d'.repeat(36),slot,binding:'test',...body}));}};
+    let result;
+    await handler(req,{setHeader(){},writeHead(status){return {end:b=>{result={status,...JSON.parse(b)};}};}});
+    return result;
+  };
+  const resize=(tab,width,height,auto=true,slot=0)=>call({op:'resize',tab,width:390,height:730,original:{width,height},auto},slot);
+  assert.equal((await resize(1,9000,800)).status,409);
+  assert.equal(calls.length,0);
+  await resize(1,1440,900);
+  await resize(1,390,730,false);
+  await resize(2,1024,768);
+  await resize(3,1200,700);
+  await resize(1,1000,600,true,1);
+  assert.equal((await call({op:'frame',tab:1})).manualSize,true);
+  calls.length=0;failRestore=true;
+  assert.ok((await call({op:'share',tab:1})).restoreFailed);
+  const expected=[['resize',2,1024,768],['resize',1,1440,900]];
+  assert.deepEqual(calls,expected);
+  calls.length=0;failRestore=false;
+  assert.ok((await call({op:'share',tab:1})).shared);
+  assert.deepEqual(calls,[...expected,['share',undefined,undefined,undefined]]);
+  assert.equal((await call({op:'frame',tab:1})).manualSize,undefined);
+  calls.length=0;
+  await call({op:'share'},1);
+  assert.deepEqual(calls,[['resize',1,1000,600],['share',undefined,undefined,undefined]]);
 });
 
 test('mobile OIDC, IAM, desktop, takeover, input and return',{timeout:60000},async t=>{
@@ -97,6 +137,14 @@ test('mobile OIDC, IAM, desktop, takeover, input and return',{timeout:60000},asy
   for(const url of await convert(['javascript:alert(1)','javascript:123','data:text/html,test','file:///etc','user:pass@example.org',
     'https://a:b@site.com','https://','https://foo bar','example.org:99999','   ']))assert.equal(url,null);
   const frame=page.locator('#frame');
+  const resizes=[];
+  page.on('request',req=>{
+    if(req.url()===origin+'/viewer/api'&&req.postDataJSON().op==='resize')resizes.push(req.postDataJSON());
+  });
+  const viewport=({width,height})=>page.waitForFunction(({width,height})=>{
+    const img=document.getElementById('frame');
+    return !img.hidden&&img.complete&&img.naturalWidth===width&&img.naturalHeight===height;
+  },{width,height});
   const fit=()=>page.waitForFunction(()=>{
     const img=document.getElementById('frame'),box=document.getElementById('screen');
     return img.complete&&img.naturalHeight===box.clientHeight&&img.naturalWidth===box.clientWidth;
@@ -111,10 +159,20 @@ test('mobile OIDC, IAM, desktop, takeover, input and return',{timeout:60000},asy
   await page.fill('#address','javascript:alert(1)');await click('go');
   assert.equal(await page.locator('#address').evaluate(a=>a.validity.valid),false);
   await page.fill('#address',target.slice(7));await click('go');
-  await frame.waitFor();await page.locator('#fit').waitFor();await layout();await shot('viewer');
+  await fit();await layout();await shot('viewer');
+  assert.equal(resizes.length,1);
+  const original=resizes[0].original;
+  assert.ok(original.width>390);
+  t.diagnostic('Original desktop viewport '+original.width+'x'+original.height);
   await click('more');await shot('menu');await click('zoom');
   assert.ok(await frame.evaluate(i=>i.clientWidth===i.naturalWidth));
-  await click('more');await click('zoom');await click('fit');await fit();await shot('mobile');
+  await click('more');await click('zoom');
+  await click('more');await page.locator('#dimensions summary').click();await click('desktop');
+  await viewport({width:1280,height:720});await page.locator('#fit').waitFor();
+  await page.setViewportSize({width:360,height:740});await delay(950);
+  assert.equal(resizes.length,2); // custom size survives phone rotation or resize
+  await page.setViewportSize({width:390,height:844});
+  await click('fit');await fit();await shot('mobile');
   await click('tabs');await click('new');
   await page.fill('#address','buscar en la web');
   assert.equal(await page.textContent('#go'),'Buscar');await shot('search');
@@ -135,31 +193,42 @@ test('mobile OIDC, IAM, desktop, takeover, input and return',{timeout:60000},asy
   await page.waitForFunction(()=>!document.querySelector('#viewer').classList.contains('editing'));
   await click('tabs');assert.equal(await page.locator('#sites button').count(),1);await shot('tabs');
   await click('new');await page.fill('#address',target+'/segunda');await click('go');
-  await page.locator('#count').filter({hasText:'2'}).waitFor();
-  await click('tabs');await page.locator('#sites button').first().click();await fit();
+  await page.locator('#count').filter({hasText:'2'}).waitFor();await fit();
+  const second=resizes.at(-1);
+  assert.notEqual(second.tab,resizes[0].tab);
+  await click('control');await viewport(second.original);
+  await click('tabs');await page.locator('#sites button').first().click();await viewport(original);
+  await click('control');await fit();
   await click('tabs');await page.locator('#sites button').last().click();
-  await page.locator('#fit').waitFor();
+  await fit();
   page.once('dialog',d=>d.accept());await click('tabs');await click('close');
   await page.locator('#count').filter({hasText:'1'}).waitFor();await fit();
   for(const [width,height] of [[320,568],[844,390],[390,844]]){
-    await page.setViewportSize({width,height});await layout();await shot('width-'+width);
+    await page.setViewportSize({width,height});await layout();await fit();await shot('width-'+width);
+    t.diagnostic('Phone viewport '+await frame.evaluate(i=>i.naturalWidth+'x'+i.naturalHeight));
   }
+  // A reload resumes the same controller without replacing its original size.
+  await page.reload();await page.locator('#list button').click();await fit();
+  const beforeKeys=resizes.length;
   assert.ok((await agent('browser_tabs')).isError);
   await frame.tap({position:{x:60,y:225}});
   await delay(350);
   await click('keys');await shot('keyboard');
   assert.ok(await page.locator('#nav').isHidden());
   await page.fill('#text','hola');await page.locator('#keyboard button').first().click();
-  await delay(350);await click('control');await page.locator('#keys').waitFor({state:'hidden'});
+  await delay(350);assert.equal(resizes.length,beforeKeys);
+  await click('control');await page.locator('#keys').waitFor({state:'hidden'});
   const tabs=await agent('browser_tabs');
   assert.equal(JSON.parse(tabs.content[0].text)[0].title,'hola');
-  await page.locator('#frame').waitFor();await shot('watch');
+  await viewport(original);await shot('watch');
+  t.diagnostic('Restored viewport '+await frame.evaluate(i=>i.naturalWidth+'x'+i.naturalHeight));
   assert.ok(await page.locator('#address').isDisabled());
   assert.ok(await page.locator('#keys').isHidden());
   await agent('browser_request_human',{reason:'Verifica la página'});
   await page.locator('#help').waitFor();await shot('help');
-  await click('control');await page.locator('#keys').waitFor();await click('control');
+  await click('control');await fit();await click('control');
   await page.locator('#keys').waitFor({state:'hidden'});
+  await viewport(original);
   const instance='12345678-9012-3456-7890-123456789012';
   const child=await local('/call',{device,instance,create:true,name:'browser_wake',args:{}});
   assert.equal(JSON.parse(child.content[0].text).instance,'Hilo 1');
