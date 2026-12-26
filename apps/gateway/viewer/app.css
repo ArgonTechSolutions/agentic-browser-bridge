@@ -45,9 +45,8 @@ body:has(#viewer:not([hidden])){padding:0;overflow:hidden}
 .identity svg{width:16px;height:16px;color:var(--accent)}
 #slot{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
 .identity:focus-within{outline:2px solid var(--accent);border-radius:6px}
-#viewer #control{font-size:14px;border:0;border-radius:24px;white-space:nowrap}
+#viewer #control{font-size:14px;border:0;border-radius:24px;white-space:nowrap;padding-block:4px 0}
 #viewer.active #state{color:var(--accent)}
-#viewer.active #control{padding-block:4px 0}
 #viewer.active #control:before{content:"";width:10px;height:5px;transform:translateY(-4.5px) rotate(-45deg);border:solid currentColor;border-width:0 0 2px 2px}
 summary{padding:12px 0}
 #help{background:#30294e;overflow:auto;max-height:25dvh;padding:0 16px;font-size:14px}
