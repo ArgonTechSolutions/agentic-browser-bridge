@@ -91,6 +91,7 @@ setup and network loss can all look identical. Choose Resume in the tray after
 setup. Use Sleep to stay available while freeing memory.
 
 A phone can send instructions through an agent connected to this MCP host or
-run the status command through an existing trusted SSH client. The desktop
-device WebSocket is not an interactive web viewer. Human login and approval
-prompts remain on the selected computer.
+run the status command through an existing trusted SSH client. With a shared OIDC gateway, desktop alpha11 or newer and enforced
+IAM, the optional [mobile viewer](shared-gateway.md#mobile-viewer) lets a phone
+observe or control a dedicated tab. Transfer, recording and pairing approvals
+still require the local tray.

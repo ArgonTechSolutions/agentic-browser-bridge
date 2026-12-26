@@ -37,7 +37,7 @@ func (d *desktop) run() {
 	var worker *engine
 	var pending, handoff string
 	var configuring chan error
-	var private, waiting, allowed, recording bool
+	var private, waiting, allowed, recording, mobile bool
 	var approval chan bool
 	var held call
 	resetFiles := func(hidden bool) {
@@ -64,6 +64,8 @@ func (d *desktop) run() {
 			d.update("Sin vincular")
 		case online == nil:
 			d.update("Reconectando…")
+		case mobile:
+			d.update("Control móvil · Agente bloqueado")
 		case waiting:
 			d.update("🟠 Bloqueo humano · Tu turno")
 		case worker == nil:
@@ -114,6 +116,7 @@ func (d *desktop) run() {
 		handoff = ""
 		timeout = nil
 		waiting = false
+		mobile = false
 		private = false
 		status()
 	}
@@ -154,6 +157,7 @@ func (d *desktop) run() {
 			if worker == nil || json.NewEncoder(worker.input).Encode(call{Name: "local_share"}) == nil {
 				handoff = ""
 				waiting = false
+				mobile = false
 				timeout = time.After(d.idle)
 				status()
 			}
@@ -211,7 +215,9 @@ func (d *desktop) run() {
 			}
 			switch action {
 			case "lock":
-				if worker != nil && !private && !waiting {
+				if worker != nil && !private && (!waiting || mobile) {
+					mobile = false
+					handoff = ""
 					if pending == "permission" || pending == "record-consent" {
 						reply(id, result("Human lock active.", true))
 						approval = nil
@@ -301,6 +307,7 @@ func (d *desktop) run() {
 				if action == "private" {
 					timeout = nil
 					waiting = false
+					mobile = false
 					private = true
 					resetFiles(true)
 					if worker == nil {
@@ -385,7 +392,7 @@ func (d *desktop) run() {
 					reply(req.ID, result("Device busy.", true))
 					continue
 				}
-				if waiting {
+				if waiting && !(req.Name == "browser_viewer" && (mobile || handoff != "")) {
 					if req.Name == "browser_status" {
 						reply(req.ID, result(map[string]any{"phase": "running", "humanLock": true, "waitingForHuman": true, "actionsPaused": true}, false))
 					} else {
@@ -513,6 +520,23 @@ func (d *desktop) run() {
 			reply(id, msg.data)
 			if !r.IsError {
 				switch name {
+				case "browser_viewer":
+					// Frames never extend idle time. Only explicit handback unlocks MCP.
+					var state struct{ Mine, Shared bool }
+					if len(r.Content) > 0 && json.Unmarshal([]byte(r.Content[0].Text), &state) == nil {
+						if state.Mine {
+							mobile = true
+							waiting = true
+							recording = false
+							allowed = false
+							timeout = nil
+						} else if state.Shared && mobile {
+							mobile = false
+							waiting = false
+							handoff = ""
+							timeout = time.After(d.idle)
+						}
+					}
 				case "browser_request_human":
 					var info struct{ HandoffID string }
 					if len(r.Content) > 0 {
@@ -530,6 +554,7 @@ func (d *desktop) run() {
 					}
 					recording = false
 					waiting = false
+					mobile = false
 					timeout = time.After(d.released)
 				case "browser_status": // Status polling must not postpone sleep.
 				default:

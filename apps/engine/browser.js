@@ -123,6 +123,11 @@ export class BrowserTools {
     }
   }
 
+  liveTabs() {
+    return [...this.#tabs].filter(([,p])=>!p.isClosed() && /^https?:/.test(p.url()))
+      .map(([tab,p])=>({tab,site:new URL(p.url()).host}));
+  }
+
   desktopTab(tab) {
     const page=this.#tabs.get(tab);
     if (!page || page.isClosed()) throw Error('Refresh browser_tabs and use a live tab.');

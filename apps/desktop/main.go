@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bytes"
+	_ "embed"
 	"encoding/binary"
 	"fmt"
-	"image"
-	"image/color"
-	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,31 +14,16 @@ import (
 	"github.com/energye/systray"
 )
 
+//go:embed argon.png
+var argonPNG []byte
+
 func icon() []byte {
-	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
-	for y := 1; y < 31; y++ {
-		for x := 1; x < 31; x++ {
-			if (x < 4 || x > 27) && (y < 4 || y > 27) {
-				continue
-			}
-			c := color.RGBA{21, 45, 76, 255}
-			if x >= 5 && x <= 26 && (y >= 9 && y <= 12 || y >= 19 && y <= 22 && (x < 10 || x > 21) || y > 12 && y < 19 && (x < 9 || x > 22)) {
-				c = color.RGBA{87, 225, 193, 255}
-			}
-			if y >= 15 && y <= 17 && x > 9 && x < 22 {
-				c = color.RGBA{255, 255, 255, 255}
-			}
-			img.SetRGBA(x, y, c)
-		}
-	}
-	var b bytes.Buffer
-	png.Encode(&b, img)
 	if runtime.GOOS != "windows" {
-		return b.Bytes()
+		return argonPNG
 	}
-	header := []byte{0, 0, 1, 0, 1, 0, 32, 32, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0}
-	binary.LittleEndian.PutUint32(header[14:], uint32(b.Len()))
-	return append(header, b.Bytes()...)
+	header := []byte{0, 0, 1, 0, 1, 0, 128, 128, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0}
+	binary.LittleEndian.PutUint32(header[14:], uint32(len(argonPNG)))
+	return append(header, argonPNG...)
 }
 
 func linkDialog() (link, bool) {

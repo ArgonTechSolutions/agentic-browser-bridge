@@ -15,8 +15,7 @@ identity provider and TLS terminator are trusted.
 | `serve-shared` with `oidc` | Exact issuer and subject | SSO with a public client and device authorization |
 
 The server decides the strategy. There is no anonymous or personal fallback in
-shared mode. A private network provides reachability. Only the outbound device
-WebSocket uses the [TLS route](device-network.md). Never proxy the Unix socket.
+shared mode. A private network provides reachability. The outbound device WebSocket and optional viewer use the [TLS route](device-network.md). Never proxy the Unix socket.
 
 ## Operator setup
 
@@ -238,3 +237,38 @@ While waiting it checks again every three seconds after the previous check
 finishes. A denial interrupts the connection. An operation already dispatched
 may have taken effect. Inspect state before retrying. No background policy
 queries run for idle devices.
+
+## Mobile viewer
+
+Disabled by default. Use a dedicated private HTTPS origin reachable from the
+phone, a shared OIDC gateway, enforced IAM and desktop alpha11 or newer. Set
+`"viewer": true` alongside `publicUrl` in gateway.json. Keep the existing
+`wss://HOST/device` URL. Forward only `/viewer/*` on the same host and port
+to the gateway HTTP listener, preserving Host and Origin and disabling caching
+and logging of request bodies and cookies. Keep the MCP socket private. Deploy
+the gateway with apps/gateway/viewer.js, apps/gateway/viewer/ and
+apps/desktop/argon.png. Disable the setting and remove that proxy route to
+withdraw the viewer. Restarting the gateway invalidates viewer sessions.
+
+Open `https://HOST/viewer/` from the private network. Start the SSO device flow,
+enter the displayed code at the identity provider and return to the original
+tab. A separate in-memory OIDC session lasts 30 minutes with a Secure HttpOnly
+SameSite=Strict cookie, without refresh or a local MCP credential. IAM checks
+login, list and operate. Ownership is checked before device dispatch.
+
+Choose a computer and instance. Refresh the computer list to find new threads.
+Wake a sleeping browser explicitly. Frames show a single live HTTP(S) tab,
+sampled about once a second while the viewer is visible. Use Ampliar for
+local panning. In fitted mode take control to tap, scroll, send text to the
+focused field, navigate, open tabs and change viewport dimensions. Use Listo
+to hand back to the agent. The viewer can answer an agent help request.
+A manual lock from the tray takes precedence. Leaving, logging out or losing
+the phone connection does not grant the agent control. Use the tray to
+recover an abandoned lock.
+
+The gateway and TLS proxy can see the viewed page and input. Use only trusted
+operators. Chrome's address bar, native dialogs, desktop, cross-user sharing,
+audio, continuous video and multiplayer are outside this viewer. Use the
+desktop for OS prompts, file approvals and sensitive authentication. The
+viewer never writes frames to disk. Sites, Chrome and the phone may retain
+normal browser data.

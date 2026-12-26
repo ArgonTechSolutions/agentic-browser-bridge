@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {EventEmitter} from 'node:events';
 import {once} from 'node:events';
 import {unlinkSync, lstatSync, chmodSync, rmSync} from 'node:fs';
 import {randomBytes, randomUUID} from 'node:crypto';
@@ -54,7 +55,28 @@ async function serve(override, multi) {
   }
   const invitations = new Map();
   const belongs = (device,owner) => devices.has(device) && (!multi || devices.get(device).owner === owner);
-  const {server:remote,host,port,url,loopback} = network(load('gateway.json',{}),override);
+  const config=load('gateway.json',{});
+  const {server:remote,host,port,url,loopback,setViewer} = network(config,override);
+  if(config.viewer){
+    if(!multi)throw Error('Viewer requires a shared gateway');
+    const {makeViewer}=await import('./viewer.js');
+    setViewer(makeViewer(load('auth.json'),url,async ({owner,check,op,device,slot,binding,args})=>{
+      if(op==='devices')return [...devices].filter(([id])=>belongs(id,owner)).map(([id,d])=>{
+        const ws=online.get(id);
+        return {device:id,name:d.name,online:!!ws,viewer:!!ws?.views,slots:[0,...(ws?.views?.keys()??[])],bindings:Object.fromEntries([...(ws?.views??[])].map(([n,key])=>[n,digest(key)]))};
+      });
+      if(!belongs(device,owner))throw Error('Unknown device');
+      const ws=online.get(device);
+      const instance=slot?ws?.views?.get(slot):undefined;
+      if(!ws?.views || (slot && (!instance || digest(instance)!==binding)))throw Error('Unavailable');
+      // A phone losing reception must never terminate a desktop socket.
+      const wake=args.op==='wake';
+      const result=await handle('/call',{name:wake?'browser_wake':'browser_viewer',device,instance,args:wake?{}:args},
+        new EventEmitter(),owner,check,ws);
+      if(result.isError)return {unavailable:true,sleeping:result.content[0]?.text?.startsWith('Browser sleeping.')};
+      return wake?{awake:true}:JSON.parse(result.content[0].text);
+    }));
+  }
   const sockets = new WebSocketServer({server:remote, path:'/device', maxPayload:17*1024*1024,
     verifyClient:({req}) => !req.headers.origin && req.url === '/device'});
   sockets.on('connection', ws => {
@@ -102,6 +124,7 @@ async function serve(override, multi) {
           clearTimeout(deadline);
           online.set(id, ws);
           ws.desktop=msg.desktopV2==='yes';
+          if(ws.desktop && msg.viewerV1==='yes')ws.views=new Map();
           ws.send(JSON.stringify({type:'ready'}));
           presence(devices.get(id).owner);
           return;
@@ -122,7 +145,7 @@ async function serve(override, multi) {
   }, 15000);
   heartbeat.unref();
 
-  async function handle(path, {name, device, args, instance, create}, res, owner, check) {
+  async function handle(path, {name, device, args, instance, create}, res, owner, check, viewerSocket) {
     switch (path) {
       case '/identity':
         await check?.(name === 'uploads' ? 'upload' : name === 'downloads' ? 'download' : 'login');
@@ -155,7 +178,7 @@ async function serve(override, multi) {
       }
       case '/call': {
         if (multi && !belongs(device,owner)) throw Error('Unknown device.');
-        if (name !== 'browser_files') validateArgs(name, args);
+        if (name !== 'browser_files' && !(viewerSocket && name==='browser_viewer')) validateArgs(name, args);
         let action = 'operate';
         if (name === 'browser_files') {
           if (['list','info','read','record_start','record_stop','record_read','record_clear'].includes(args?.op)) action = 'download';
@@ -175,6 +198,12 @@ async function serve(override, multi) {
         if (instance!==undefined && (!ws.desktop || typeof instance!=='string' ||
             !/^[a-f0-9-]{36}$/.test(instance))) throw Error('Isolated instance unavailable.');
         if (create && (!instance || name!=='browser_wake')) throw Error('Invalid instance request.');
+        if(viewerSocket && viewerSocket!==ws)throw Error('Device changed');
+        if(!viewerSocket && ws.jobs.get(instance)?.frame){
+          for(let i=0;i<80 && ws.jobs.get(instance)?.frame;i++)await wait(50);
+          if(res.destroyed||online.get(device)!==ws)throw Error('Request cancelled');
+          await check?.(action,device);
+        }
         if (ws.jobs.has(instance) || ws.jobs.size>=4) throw Error('Device busy.');
         const result = await new Promise((resolve, reject) => {
           const id = randomUUID();
@@ -197,13 +226,21 @@ async function serve(override, multi) {
             if (error) reject(error);
             else resolve(result);
           }
-          ws.jobs.set(instance,{id,finish});
+          ws.jobs.set(instance,{id,finish,frame:viewerSocket && args.op==='frame'});
           res.once('close', cancel);
           ws.send(JSON.stringify({id, name, args, instance, create}), error => { if (error) ws.terminate(); });
         });
         if (check) {
           try { await check(action,device); }
           catch { throw Error(uncertain); }
+        }
+        if(ws.views && instance && !result.isError){
+          if(create){
+            const label=JSON.parse(result.content[0].text).instance;
+            const slot=/^Hilo ([123])$/.exec(label)?.[1];
+            if(slot)ws.views.set(Number(slot),instance);
+          }
+          if(name==='browser_release')for(const [n,key] of ws.views)if(key===instance)ws.views.delete(n);
         }
         return result;
       }

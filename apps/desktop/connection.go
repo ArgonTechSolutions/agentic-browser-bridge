@@ -87,7 +87,7 @@ func connect(ctx context.Context, l link, events chan<- event) {
 			stop := context.AfterFunc(ctx, func() { ws.Close() })
 			ws.SetReadLimit(512 * 1024)
 			ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			err = ws.WriteJSON(map[string]string{"type": "connect", "desktopV2": "yes", "device": l.Device, "token": l.Token})
+			err = ws.WriteJSON(map[string]string{"type": "connect", "desktopV2": "yes", "viewerV1": "yes", "device": l.Device, "token": l.Token})
 			ws.SetReadDeadline(time.Now().Add(12 * time.Second))
 			var welcome struct{ Type string }
 			if err == nil {

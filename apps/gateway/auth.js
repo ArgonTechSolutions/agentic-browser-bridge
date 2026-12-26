@@ -17,7 +17,7 @@ function https(value) {
 
 // Only the operator configures endpoints. The client never supplies an issuer,
 // subject, ID token or token endpoint to the gateway.
-export function sharedAuth(config) {
+export function sharedAuth(config,{viewer=false}={}) {
   const policy = policyClient(config);
   const sessions = new Map();
   let start, poll, renewal;
@@ -113,7 +113,7 @@ export function sharedAuth(config) {
       const check = policy?.(payload);
       await check?.('login');
       const credential = secret();
-      const until = Date.now()+(renewal?30*24:8)*3600_000;
+      const until = Date.now()+(viewer?0.5:renewal?30*24:8)*3600_000;
       if (renewal) renewal.create(digest(credential),{...renewed(data,payload),until});
       else sessions.set(digest(credential), {owner:identity('oidc',issuer,payload.sub), until, check});
       return {credential, until};
@@ -139,6 +139,6 @@ export function sharedAuth(config) {
       await session.check(...args);
       if (sessions.get(hash) !== session || session.closing || Date.now() >= session.until) denied();
     });
-    return {owner:session.owner, check};
+    return {owner:session.owner, check, until:session.until};
   };
 }

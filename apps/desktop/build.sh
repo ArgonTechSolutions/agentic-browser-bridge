@@ -25,7 +25,7 @@ for dir in "$linux" "$win"; do
   cp "$root"/apps/engine/{browser,control,health}.js "$dir/apps/engine"
   echo '{"type":"module"}' > "$dir/package.json"
   cp ../files.js "$dir/apps"
-  cp worker.mjs files.mjs assist.mjs record.mjs "$dir/apps/desktop"
+  cp worker.mjs viewer.mjs files.mjs assist.mjs record.mjs "$dir/apps/desktop"
   cp -R "$root/node_modules/playwright-core" "$dir/node_modules/"
   cp "$(go env GOROOT)/LICENSE" "$dir/licenses/go.txt"
   for mod in github.com/energye/systray github.com/godbus/dbus/v5 github.com/gorilla/websocket golang.org/x/sys; do
@@ -60,6 +60,8 @@ mv BrowserBridge-Setup-x64.exe "$out/BrowserBridge-Setup-alpha${alpha}-x64.exe"
 cd "$arch"
 mkdir -p usr/bin usr/share/applications usr/share/licenses/browser-bridge
 cp opt/browser-bridge/LICENSE usr/share/licenses/browser-bridge/
+mkdir -p usr/share/icons/hicolor/128x128/apps
+cp "$root/apps/desktop/argon.png" usr/share/icons/hicolor/128x128/apps/browser-bridge.png
 ln -s /opt/browser-bridge/browser-bridge usr/bin/browser-bridge
 cat > usr/share/applications/browser-bridge.desktop <<'DESKTOP'
 [Desktop Entry]
@@ -67,7 +69,7 @@ Type=Application
 Name=Browser Bridge
 Comment=Vincular un navegador dedicado con agentes MCP
 Exec=/usr/bin/browser-bridge
-Icon=web-browser
+Icon=browser-bridge
 Categories=Network;
 Terminal=false
 DESKTOP

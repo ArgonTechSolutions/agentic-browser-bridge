@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#161228">
+<title>Browser Bridge · Visor</title>
+<link rel="icon" href="argon.png">
+<link rel="stylesheet" href="app.css">
+<header><img src="argon.png" width="36" height="36" alt="Argon"><strong>Browser Bridge</strong><button id="logout" hidden>Salir</button></header>
+<main id="login" hidden>
+  <small>VISOR REMOTO</small>
+  <h1>Tu navegador,<br>desde aquí<span>.</span></h1>
+  <p>Observa al agente o toma el control de una pestaña de tu equipo.</p>
+  <button id="start" class="primary">Iniciar sesión →</button>
+  <section id="challenge" hidden>
+    <p>Introduce este código en el inicio de sesión y vuelve aquí.</p>
+    <output id="code"></output><a id="sso" target="_blank" rel="noopener noreferrer">Abrir SSO ↗</a>
+  </section>
+  <p class="muted">Sesión privada · 30 minutos</p>
+</main>
+<main id="devices" hidden>
+  <div class="row"><h2>Mis equipos</h2><button id="refresh">Actualizar</button></div>
+  <p>Elige el navegador que quieres ver.</p>
+  <div id="list"></div>
+</main>
+<main id="viewer" hidden>
+  <div class="row"><button id="exit">← Equipos</button><b id="device"></b><select id="slot" aria-label="Instancia"></select></div>
+  <div class="row"><select id="tabs" aria-label="Pestaña"></select><button id="zoom">Ampliar</button></div>
+  <div id="screen"><img hidden id="frame" alt="Vista de la pestaña" draggable="false"><p id="empty">Conectando…</p></div>
+  <p id="state" role="status"></p>
+  <aside id="help" hidden></aside>
+  <div class="row"><button id="wake" hidden>Despertar</button><button class="primary" id="control" hidden>Tomar control</button></div>
+  <section id="controls" hidden>
+    <div class="row"><button data-op="back" aria-label="Atrás">←</button><button data-op="forward" aria-label="Adelante">→</button><button data-op="reload" aria-label="Recargar">↻</button><button id="new">+ Pestaña</button><button id="close">Cerrar</button></div>
+    <form id="nav" class="row"><input type="url" required id="address" autocomplete="off" placeholder="https://…" aria-label="Dirección"><button>Ir</button></form>
+    <form id="keyboard" class="row"><input id="text" type="password" autocomplete="off" maxlength="4096" placeholder="Texto para el campo activo" aria-label="Texto remoto"><button>Enviar</button></form>
+    <div class="row"><button data-key="Backspace">Borrar</button><button data-key="Tab">Tab</button><button data-key="Enter">Enter</button><button data-key="Escape">Esc</button></div>
+    <details><summary>Tamaño de la pestaña</summary>
+      <div class="row"><button id="phone">Este móvil</button><button id="desktop">Escritorio</button><button id="rotate">Girar</button></div>
+      <form class="row" id="resize"><input type="number" id="width" aria-label="Ancho" min="320" max="2560" value="1280" required>×<input type="number" id="height" aria-label="Alto" min="240" max="2160" value="720" required><button>Aplicar</button></form>
+    </details>
+  </section>
+</main>
+<footer id="message" role="alert"></footer>
+<script src="app.js" type="module"></script>
+</html>

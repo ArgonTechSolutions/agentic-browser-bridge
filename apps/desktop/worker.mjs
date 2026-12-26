@@ -1,3 +1,4 @@
+import {Phone} from './viewer.mjs';
 import {Recorder} from './record.mjs';
 import {point,scrollPointer,quietPointer,showHelp,hintHelp} from './assist.mjs';
 import {Transfers} from './files.mjs';
@@ -14,6 +15,7 @@ export async function serve(profile, options) {
   const control = new Control();
   const tools = new BrowserTools(control);
   const files=new Transfers();
+  const phone=new Phone();
   const recorder=new Recorder();
   let help,request,hint,completedHandoff;
   const label=process.env.ABB_INSTANCE_LABEL || 'Principal';
@@ -90,19 +92,31 @@ export async function serve(profile, options) {
           }
           continue;
         }
-        if(name==='local_share'){
+        const share=async()=>{
+          phone.clear();
           completedHandoff=request?.id;
           request=undefined;
-          await hint?.();
+          await hint?.().catch(()=>{});
           hint=undefined;
-          await pausePointers(null);
+          await pausePointers(null).catch(()=>{});
           await help?.close().catch(()=>{});
           help=undefined;
           control.share();
           files.clear();
+        };
+        if(name==='local_share'){await share();continue;}
+        if(name==='browser_viewer'){
+          const data=await phone.run(args,tools,control,request,{share,take:async()=>{
+            await recorder.clear();
+            files.clear(true);
+            await pausePointers('Control móvil');
+            await control.takeHuman('Control móvil','phone');
+          }});
+          send({content:[{type:'text',text:JSON.stringify(data)}]});
           continue;
         }
         if(name==='local_lock'){
+          phone.clear();
           files.clear(true);
           await control.takeHuman('Control local','tray');
           continue;
