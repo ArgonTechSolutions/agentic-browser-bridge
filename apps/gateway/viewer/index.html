@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="es">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#161228">
 <title>Browser Bridge · Visor</title>
 <link rel="icon" href="argon.png">
@@ -24,22 +24,69 @@
   <div id="list"></div>
 </main>
 <main id="viewer" hidden>
-  <div class="row"><button id="exit">← Equipos</button><b id="device"></b><select id="slot" aria-label="Instancia"></select></div>
-  <div class="row"><select id="tabs" aria-label="Pestaña"></select><button id="zoom">Ampliar</button></div>
-  <div id="screen"><img hidden id="frame" alt="Vista de la pestaña" draggable="false"><p id="empty">Conectando…</p></div>
-  <p id="state" role="status"></p>
-  <aside id="help" hidden></aside>
-  <div class="row"><button id="wake" hidden>Despertar</button><button class="primary" id="control" hidden>Tomar control</button></div>
-  <section id="controls" hidden>
-    <div class="row"><button data-op="back" aria-label="Atrás">←</button><button data-op="forward" aria-label="Adelante">→</button><button data-op="reload" aria-label="Recargar">↻</button><button id="new">+ Pestaña</button><button id="close">Cerrar</button></div>
-    <form id="nav" class="row"><input type="url" required id="address" autocomplete="off" placeholder="https://…" aria-label="Dirección"><button>Ir</button></form>
-    <form id="keyboard" class="row"><input id="text" type="password" autocomplete="off" maxlength="4096" placeholder="Texto para el campo activo" aria-label="Texto remoto"><button>Enviar</button></form>
-    <div class="row"><button data-key="Backspace">Borrar</button><button data-key="Tab">Tab</button><button data-key="Enter">Enter</button><button data-key="Escape">Esc</button></div>
-    <details><summary>Tamaño de la pestaña</summary>
+  <div class="topbar">
+    <button class="icon" id="exit" aria-label="Volver a equipos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+    <div class="identity">
+      <label><b id="device"></b><span id="thread"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg><select id="slot" aria-label="Instancia"></select></label>
+      <span id="state" role="status"></span>
+    </div>
+    <button id="control" class="primary" hidden>Tomar control</button>
+  </div>
+  <details id="help" hidden><summary>El agente necesita ayuda</summary><div id="request"></div></details>
+  <div id="canvas">
+    <div id="screen">
+      <img hidden id="frame" alt="Vista de la pestaña" draggable="false">
+      <div id="placeholder"><p id="empty">Conectando…</p><button id="wake" class="primary" hidden>Despertar</button></div>
+    </div>
+    <button id="fit" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 19h2"/></svg>Ajustar al móvil</button>
+  </div>
+  <div id="dock" hidden>
+    <form id="keyboard" hidden>
+      <div class="row">
+        <input id="text" type="password" autocomplete="off" maxlength="4096" placeholder="Texto para el campo activo" aria-label="Texto remoto" enterkeyhint="send">
+        <button>Enviar</button>
+        <button type="button" id="hideKeys" class="icon" aria-label="Ocultar teclado"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      </div>
+      <div class="row">
+        <button type="button" data-key="Backspace">Borrar</button><button type="button" data-key="Tab">Tab</button>
+        <button type="button" data-key="Enter">Enter</button><button type="button" data-key="Escape">Esc</button>
+      </div>
+    </form>
+    <div class="toolbar">
+      <form id="nav" role="search">
+        <label>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="address" type="text" maxlength="4096" required inputmode="text" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Buscar o escribir dirección" aria-label="Buscar en Google o escribir dirección">
+        </label>
+        <button id="go" class="primary">Ir</button>
+        <button type="button" class="icon" id="cancel" aria-label="Cancelar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </form>
+      <button id="keys" class="icon" aria-label="Teclado" aria-controls="keyboard" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M9 15h6"/></svg></button>
+      <button id="tabs" class="icon" aria-label="Pestañas" aria-haspopup="dialog"><b id="count"></b></button>
+      <button id="more" class="icon" aria-label="Más opciones" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button>
+    </div>
+  </div>
+  <dialog id="switcher" aria-labelledby="tabTitle">
+    <div class="row"><h2 id="tabTitle">Pestañas</h2><button class="icon dismiss" aria-label="Cancelar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <div id="sites"></div>
+    <div id="tabActions" class="row">
+      <button id="close">Cerrar actual</button>
+      <button class="primary" id="new">+ Nueva pestaña</button>
+    </div>
+  </dialog>
+  <dialog id="menu" aria-labelledby="menuTitle">
+    <div class="row"><h2 id="menuTitle">Opciones</h2><button class="icon dismiss" aria-label="Cerrar opciones"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <div id="history" class="row">
+      <button data-op="back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>Atrás</button>
+      <button data-op="forward"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>Adelante</button>
+      <button data-op="reload"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>Recargar</button>
+    </div>
+    <button id="zoom"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6"/></svg><span>Ampliar vista</span></button>
+    <details id="dimensions"><summary>Tamaño de la pestaña</summary>
       <div class="row"><button id="phone">Este móvil</button><button id="desktop">Escritorio</button><button id="rotate">Girar</button></div>
       <form class="row" id="resize"><input type="number" id="width" aria-label="Ancho" min="320" max="2560" value="1280" required>×<input type="number" id="height" aria-label="Alto" min="240" max="2160" value="720" required><button>Aplicar</button></form>
     </details>
-  </section>
+  </dialog>
 </main>
 <footer id="message" role="alert"></footer>
 <script src="app.js" type="module"></script>
